@@ -13,6 +13,8 @@
 #include <winhttp.h>
 #include <string>
 #include <vector>
+#include <algorithm>
+#include <memory>
 #include <unordered_map>
 #include <cwctype>
 #include <random>
@@ -183,6 +185,8 @@ static std::vector<KeyBind> default_keys() {
         { L"status", L"Show fps / ping / players", L"F11", L"" },   // F10 opens the UE4SS console
         { L"chat", L"Chat menu", L"Y", L"" },
         { L"flashlight", L"Flashlight (Chapter 1)", L"F", L"" },
+        { L"minimap", L"Show / hide minimap", L"N", L"" },
+        { L"bigmap", L"Open / close the big map", L"M", L"" },
     };
 }
 // chapters: bit 1 = Chapter 1, bit 2 = Chapter 2
@@ -204,6 +208,7 @@ static std::vector<SyncOpt> default_sync() {
         { L"hard_mode", L"Harder enemies", L"Enemies get faster with every extra player", 3, false },
         { L"sync_huggy", L"Shared monsters (experimental)", L"Huggy, Mommy & co. chase the same player for all", 3, false },
         { L"popups", L"On-screen messages", L"Joined / died / teleport messages", 31, true },
+        { L"minimap", L"Minimap", L"Map + friends top right, big map on its own key", 3, false },
         { L"exp_world", L"Try world sync", L"Doors, items, puzzles - may not work or crash", 12, false },
     };
 }
@@ -418,7 +423,31 @@ static Detect detect_game(const Chapter& c) {
     return best;
 }
 
+// developer mode (1.7.8, Launcher settings): record / replay movement keys are developer tools.
+// Off: hidden in the chapter settings, the mod doesn't bind them, and they don't block other keys.
+static bool g_dev = false;
+static void dev_mode_load() { g_dev = ini_get(L"Launcher", L"DevMode") == L"1"; }
+static bool key_hidden(const KeyBind& k) {
+    return !g_dev && (std::wstring(k.id) == L"record" || std::wstring(k.id) == L"play");
+}
+// the map keys are new (1.7.8) - older settings may already use M / N (e.g. play=M). Same rule as the mod
+// (main.lua): move them to the first free key of M N J K U H G, so launcher and game show the same key.
+static void fix_map_keys(Chapter& c) {
+    for (const wchar_t* id : { L"minimap", L"bigmap" }) {
+        auto taken = [&](const std::wstring& v) {
+            for (auto& o : c.keys) if (std::wstring(o.id) != id && !key_hidden(o) && o.value == v) return true;
+            return false;
+        };
+        for (auto& k : c.keys) {
+            if (std::wstring(k.id) != id || !taken(k.value)) continue;
+            for (const wchar_t* v : { L"M", L"N", L"J", L"K", L"U", L"H", L"G" })
+                if (!taken(v)) { k.value = v; break; }
+        }
+    }
+}
+
 static void chapter_load(Chapter& c) {
+    dev_mode_load();
     c.keys = default_keys();
     c.sync = default_sync();
     if (!playable(c)) return;
@@ -449,6 +478,7 @@ static void chapter_load(Chapter& c) {
         k.value = v.empty() ? k.def : upper(v);
         if (k.value == L"F10") k.value = std::wstring(k.id) == L"status" ? L"F11" : k.def;   // F10 opens the game console
     }
+    fix_map_keys(c);
     for (auto& o : c.sync) {
         std::wstring v = ini_get(s.c_str(), o.id);
         if (!v.empty()) o.value = v != L"0" && lower(v) != L"false";
@@ -552,6 +582,7 @@ static bool write_mod_settings(const Chapter& c, const Profile& p) {
          + L"\nport=" + std::to_wstring(p.srv_port) + L"\n";
     cfg += L"room=" + room_for(p) + L"\ncolor=" + p.color + L"\nautostart_helper=true\nsend_hz=20\n";
     cfg += L"chapter=" + std::to_wstring(c.num) + L"\ntag=" + player_tag() + L"\n";        // Chapters 3+: the mod can't tell them apart by exe name
+    cfg += std::wstring(L"devmode=") + (g_dev ? L"true" : L"false") + L"\n";      // 1.7.8: record / play keys
     for (auto& o : c.sync) if (o.chapters & (1 << (c.num - 1))) cfg += std::wstring(o.id) + L"=" + (o.value ? L"true" : L"false") + L"\n";
     std::wstring kb = L"# PoppyCoop keys - set in the launcher (chapter settings). F8/F9 are left free for other mods.\n";
     for (auto& k : c.keys) kb += std::wstring(k.id) + L"=" + k.value + L"\n";
@@ -573,6 +604,43 @@ static bool process_running(const wchar_t* exe) {
     return found;
 }
 static bool game_running(const Chapter& c) { return playable(c) && process_running(c.shipping.c_str()); }
+// 1.7.8: process ids of this chapter's game windows (oldest first) - "Close" buttons in the launcher
+static std::vector<DWORD> game_pids(const Chapter& c) {
+    std::vector<DWORD> v;
+    if (!playable(c) || c.shipping.empty()) return v;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return v;
+    PROCESSENTRY32W pe = { sizeof(pe) };
+    for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe))
+        if (_wcsicmp(pe.szExeFile, c.shipping.c_str()) == 0) v.push_back(pe.th32ProcessID);
+    CloseHandle(snap);
+    std::sort(v.begin(), v.end());
+    return v;
+}
+// close one game process like a click on its X (WM_CLOSE, so it can finish saving), hard kill after 5 s
+// (1.7.7: a hard kill while it was saving left empty save files)
+static void close_pid(DWORD pid) {
+    HANDLE ph = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+    if (!ph) return;
+    EnumWindows([](HWND w, LPARAM lp) -> BOOL {
+        DWORD wp = 0; GetWindowThreadProcessId(w, &wp);
+        if (wp == (DWORD)lp && IsWindowVisible(w)) PostMessageW(w, WM_CLOSE, 0, 0);
+        return TRUE;
+    }, (LPARAM)pid);
+    if (WaitForSingleObject(ph, 5000) != WAIT_OBJECT_0) TerminateProcess(ph, 0);
+    CloseHandle(ph);
+}
+// the same in a background thread (the wait would freeze the launcher window for up to 5 s)
+static void close_pids_async(const std::vector<DWORD>& pids) {
+    if (pids.empty()) return;
+    auto* job = new std::vector<DWORD>(pids);
+    HANDLE t = CreateThread(nullptr, 0, [](LPVOID p) -> DWORD {
+        std::unique_ptr<std::vector<DWORD>> j(static_cast<std::vector<DWORD>*>(p));
+        for (DWORD pid : *j) close_pid(pid);
+        return 0;
+    }, job, 0, nullptr);
+    if (t) CloseHandle(t); else delete job;
+}
 static int running_count(const Chapter& c) {
     if (!playable(c) || c.shipping.empty()) return 0;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);

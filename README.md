@@ -9,8 +9,8 @@ It's free to play, with no account needed. You just need the launcher.
 
 ## Download
 
-Download the latest **[`PoppyCoop_Launcher_1.7.7.zip`](Upload%20to%20GitHub%20-%201.7.7/PoppyCoop_Launcher_1.7.7.zip)**
-(folder `Upload to GitHub - 1.7.7`, or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
+Download the latest **[`PoppyCoop_Launcher_1.7.8.zip`](Upload%20to%20GitHub%20-%201.7.8/PoppyCoop_Launcher_1.7.8.zip)**
+(folder `Upload to GitHub - 1.7.8`, or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
 
 Windows may show "Windows protected your PC" because the launcher isn't signed:
 click **More info → Run anyway**. The same exe also runs on Linux / Steam Deck through Proton.
@@ -114,6 +114,21 @@ puzzle steps, inventory, item pickups, moving parts with sane values). Anything 
 - Rule of thumb: no engine errors in normal play. Each error leaks memory in UE4SS 3.0.1 and eventually crashes the game.
 
 ## Changelog
+
+### 1.7.8
+- **New: map (Chapter 1 and 2).** Switch it on in the launcher (chapter settings: "Minimap") or press **N** in the game.
+  - **Minimap** in the top right corner: it moves with you and stays north-up ("N" at the top). You are a white triangle pointing where you look, your friends are triangles in their colour (two friends with the same colour get different ones).
+  - **Big map with M** in the middle of the screen (see-through): it zooms out by itself so your friends are always on it (up to 200 m) and has a legend under it ([colour] = name, white = You). It closes by itself when you open the pause menu. If M is already taken in your keys, the mod picks a free key and tells you which.
+  - The picture is a **floor plan from above in the surfaces' own colours**, without light: dark corridors (flashlight parts, chases) are as readable as lit rooms, no light spots, fog or glare. It follows your floor, not your height - jumping, boxes and steps don't change it, a real floor change (2.5 m) does, and it never shows the ceiling.
+  - **Pings (T) only show on the map now** as a red "!" for 10 seconds (no text marker in the world any more); friends get "<name>: pinged a spot 12 m away (see map)".
+- **You see when a friend's game hangs or loses its connection:** after 5 seconds without updates "<name>: no connection for a few seconds", "<name>: is back" when they return - and "<name>: is in the pause menu" when they only paused.
+- **Close the game from the launcher:** while the game runs, PLAY turns into a red **CLOSE** button (normal close request first, so the game can still save). With "Several games at once" PLAY ANOTHER stays and every game window gets its own small "× Window 1 / 2 / ..." button.
+- **Developer mode (Launcher settings):** "Record your movement" and "Replay recorded movement" only show (and only work in the game) when it is on; with it off their keys are free again.
+- **Fixes:**
+  - Chapter 3-5 crash: opening / closing the chat used the Chapter 2 version of an engine call; every try failed and after a few minutes the game crashed (reported in #crashes).
+  - Chapter 1: friends' GrabPack hand no longer turns into spikes from a few metres away.
+  - The mod no longer slowly stops after a while: a game function it can't hook is never tried again (each failed try used up a little memory inside UE4SS until "C stack overflow").
+  - Launcher key settings: all keys fit again, the minimap / big map keys follow the mod's free-key rule.
 
 ### 1.7.7
 - **Chapter 2: the 2-3 second freezes are gone.** When you entered a new area the mod hooked hundreds of game functions in one go (each costs a few ms). It now spreads this over many frames and hooks about half as many functions in Chapter 2. Several scans that ran every 30-60 s are cheaper or rarer, so there are fewer small stutters too.

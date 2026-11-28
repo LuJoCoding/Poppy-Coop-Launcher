@@ -12,7 +12,7 @@
   Console (F10):  coop_status | coop_host [name] | coop_join <ip[:port]> [name] | coop_off
 ]]
 
-local VERSION = "1.7.7"   -- 1.7.7: CH2 freezes (hooks spread, fewer), levers, button presses, catch-up kept at start, out-of-bounds, broken settings save, light repair; 1.7.5: Chapter 5 world sync (MushyMeow: levers, valves, scanners, doors, story progress), friend figures + colours in CH3-5, call param-count check, census speed-up; 1.7.4: CH1 tapes + VHS players shared, two-hand scanners, settings check with friends, start banner, F6 debounce; 1.7.3: CH1 power puzzles live only (teleport back), MAF levers pulled, hallway+storage loaded for friends, bg_levels off in CH1; 1.7.2: launcher update list, friends invite + direct join; 1.7.1: CH1 area loading shared again, Huggy chase start local, load-time level events not shared (teleports), breakers (blue + inventory), pickups verified; 1.7.0: CH1 MAF tubes, no door-close/streaming sharing, spawned pickups, team hands, flashlight key F, local host auto-join, crouch figure, world-reload crash; 1.6.9: CH1 Load Game -> team checkpoint, breaker colours, Huggy key + pickups gone for all (also speedrun), MAF vent door; CH2 hook crash fix; 1.6.8: CH1 Storage breakers synced (layout + pickups), GrabPack box not synced; 1.6.7: CH1 crash at the Steam Hallway (Storage loading): level slots by path, assets re-found; 1.6.6: CH1 power room short circuit + power puzzle sync, stale part crash; 1.6.5: CH1 crash on area streaming, scanner sync with power, New Game resets poses, CH2 furnace doors; 1.6.4: crash fixes on level changes, CH1 hand scanners live, code door, New Game; 1.5.6: Chapter 1 speedrun mode, shared checkpoints (Load Game -> furthest), keys and doors fixed; 1.5.5: merge of 1.5.0 (ch3-5 experimental, several games per PC) with chat menu/text boxes/solid friends/commands; 1.4.9: status key F11 (F10 is the console); 1.4.8: level-script lever sync, checkpoint follow, census perf, CH2 hand pose; 1.4.1: scan performance; 1.4.0: Launcher 3, CH2 props/minigames; 1.3.5: Chapter 1 pose/puzzle sync, crash fixes for streamed-out levels
+local VERSION = "1.7.8"   -- 1.7.8: minimap (radar, key N, launcher switch), friend-frozen message, failed hooks never retried (UE4SS stack); 1.7.7: CH2 freezes (hooks spread, fewer), levers, button presses, catch-up kept at start, out-of-bounds, broken settings save, light repair; 1.7.5: Chapter 5 world sync (MushyMeow: levers, valves, scanners, doors, story progress), friend figures + colours in CH3-5, call param-count check, census speed-up; 1.7.4: CH1 tapes + VHS players shared, two-hand scanners, settings check with friends, start banner, F6 debounce; 1.7.3: CH1 power puzzles live only (teleport back), MAF levers pulled, hallway+storage loaded for friends, bg_levels off in CH1; 1.7.2: launcher update list, friends invite + direct join; 1.7.1: CH1 area loading shared again, Huggy chase start local, load-time level events not shared (teleports), breakers (blue + inventory), pickups verified; 1.7.0: CH1 MAF tubes, no door-close/streaming sharing, spawned pickups, team hands, flashlight key F, local host auto-join, crouch figure, world-reload crash; 1.6.9: CH1 Load Game -> team checkpoint, breaker colours, Huggy key + pickups gone for all (also speedrun), MAF vent door; CH2 hook crash fix; 1.6.8: CH1 Storage breakers synced (layout + pickups), GrabPack box not synced; 1.6.7: CH1 crash at the Steam Hallway (Storage loading): level slots by path, assets re-found; 1.6.6: CH1 power room short circuit + power puzzle sync, stale part crash; 1.6.5: CH1 crash on area streaming, scanner sync with power, New Game resets poses, CH2 furnace doors; 1.6.4: crash fixes on level changes, CH1 hand scanners live, code door, New Game; 1.5.6: Chapter 1 speedrun mode, shared checkpoints (Load Game -> furthest), keys and doors fixed; 1.5.5: merge of 1.5.0 (ch3-5 experimental, several games per PC) with chat menu/text boxes/solid friends/commands; 1.4.9: status key F11 (F10 is the console); 1.4.8: level-script lever sync, checkpoint follow, census perf, CH2 hand pose; 1.4.1: scan performance; 1.4.0: Launcher 3, CH2 props/minigames; 1.3.5: Chapter 1 pose/puzzle sync, crash fixes for streamed-out levels
 local UEHelpers = require("UEHelpers")
 
 -- Crash fix (2026-11-16): UE4SS's UEHelpers caches the PlayerController across level loads and then calls
@@ -1874,6 +1874,11 @@ local function g1_spawn(p, st)
         g["gun" .. side] = spawn_mesh(G1A.gun, st.x, st.y, st.z, G1S * m, G1S, G1S)
         local h = spawn_mesh(G1A.hand, st.x, st.y, st.z, G1S * m, G1S, G1S)
         if h then paint(h, side == "L" and BLUE or RED) end
+        -- 1.7.8: always the full-detail model - the hand's far LODs were made for first person only (never
+        -- seen from afar) and turned into spikes a few metres away (1 = LOD 0)
+        for _, a in ipairs({ h, g["gun" .. side] }) do
+            if a then pcall(function() a.StaticMeshComponent:SetForcedLodModel(1) end) end
+        end
         g["hand" .. side] = h
         local cab = spawn_mesh(Assets.body, st.x, st.y, st.z, 0.025, 0.025, 0.001)
         if cab then paint(cab, "black") end
@@ -2153,6 +2158,23 @@ local function update_puppets(dt)
         -- 1.7.7: parsed once per incoming state (20 Hz), not every frame
         if pl.state ~= pl.ps_src then pl.ps_src, pl.ps = pl.state, pl.state and parse_state(pl.state) end
         local st = pl.ps
+        -- 1.7.7: a friend whose updates stopped (their game hangs or their connection died) used to just stand
+        -- still for up to 30 s - say so (states come at least once a second, even standing still)
+        if id < 900 and pl.state_time and not Game.loading then
+            local age = game_time - pl.state_time
+            local P2 = _G.PoppyCoop
+            -- 1.7.8: a paused game sends nothing either - the friend's mod says "pause 1" first (coop_extra)
+            if age > 5 and not pl.stale_said then
+                pl.stale_said = true
+                log("%s: no updates for %.0f s%s", tostring(pl.name), age, pl.paused and " (pause menu)" or "")
+                if P2 and P2.popup then pcall(P2.popup, pl.paused and "is in the pause menu"
+                    or "no connection for a few seconds (game frozen or connection lost?)", pl.paused and "info" or "warn", pl.name) end
+            elseif age < 1 and pl.stale_said then
+                pl.stale_said = nil
+                if P2 and P2.popup then pcall(P2.popup, "is back", "join", pl.name) end
+            end
+            if pl.paused and pl.state_time > (pl.pause_at or 0) + 1 then pl.paused = nil end   -- playing again
+        end
         local p = Puppets[id]
         if st and st.map == Game.map and Game.pawn then
             if p and not part(p, p.f2 and 1 or 3) then destroy_puppet(id); p = nil end   -- world reloaded
@@ -2731,20 +2753,14 @@ local function tp_tick()
 end
 -- Ping (default T): marks the spot you look at for everyone - a red "! name" for 6 s and a message with the
 -- distance. Line trace from the camera (UE4SS fills the HitResult out-parameter table).
-local Ping = { req = false, list = {}, TIME = 6, RANGE = 6000 }   -- list: { a = text actor, t = remove time, x, y, z }; RANGE in cm
+local Ping = { req = false, list = {}, TIME = 10, RANGE = 6000 }  -- list: { t = remove time, x, y, z }; RANGE in cm
 function Ping.ping_popup(msg, kind, name)
     local P2 = _G.PoppyCoop
     if P2 and P2.popup then pcall(P2.popup, msg, kind, name) end
 end
+-- 1.7.8: pings only show on the minimap / big map (red dot) - no text marker in the world any more
 function Ping.ping_spawn(name, x, y, z)
-    local a = spawn_tag("! " .. name, x, y, z + 30)
-    if not a then return end
-    pcall(function()
-        local t = a.TextRender
-        t:SetWorldSize(60)
-        t:SetTextRenderColor({ R = 255, G = 60, B = 50, A = 255 })
-    end)
-    Ping.list[#Ping.list + 1] = { a = a, t = game_time + Ping.TIME, x = x, y = y, z = z + 30 }
+    Ping.list[#Ping.list + 1] = { name = name, t = game_time + Ping.TIME, x = x, y = y, z = z }
 end
 function Ping.ping_target()
     local pawn = Game.pawn
@@ -2771,20 +2787,11 @@ function Ping.do_ping()
     if Coop.active() then Coop.send_event("ping", ("%.0f %.0f %.0f %s"):format(x, y, z, Game.map)) end
 end
 function Ping.pings_tick()
-    if #Ping.list == 0 then return end
-    local my = valid(Game.pawn) and try(function() return Game.pawn:K2_GetActorLocation() end)
     for i = #Ping.list, 1, -1 do
-        local e = Ping.list[i]
-        if game_time > e.t or not valid(e.a) then
-            if valid(e.a) then pcall(function() e.a:K2_DestroyActor() end) end
-            table.remove(Ping.list, i)
-        elseif my then
-            local yaw = math.deg(math.atan(my.Y - e.y, my.X - e.x))
-            pcall(function() e.a:K2_SetActorRotation({ Pitch = 0, Yaw = yaw, Roll = 0 }, false) end)
-        end
+        if game_time > Ping.list[i].t then table.remove(Ping.list, i) end
     end
 end
-table.insert(Handlers.unload, function() Ping.list = {} end)   -- the engine destroys the actors with the level
+table.insert(Handlers.unload, function() Ping.list = {} end)   -- positions belong to the old level
 _G.PoppyCoop_ping = function() Ping.req = true end          -- console/dev
 -- chat (default Y): opens the chat menu (coop_extra UI): 1-8 send a quick phrase, or type a text + Enter.
 -- Event "chat": "<n>" = quick phrase n, "t:<text>" = typed text. Everyone gets it in the message feed and it
@@ -2951,6 +2958,10 @@ Coop.on("chat", function(from, rest)
         if e then p.emote, p.emote_until = e, game_time + 1.2 end
     end
 end)
+Coop.on("pause", function(from, v)
+    local pl = Net.players[from]
+    if pl then pl.paused, pl.pause_at = v == "1" or nil, game_time end
+end)
 Coop.on("ping", function(from, rest)
     local x, y, z, map = rest:match("^(%-?%d+) (%-?%d+) (%-?%d+) (%S+)")
     if not x or map ~= Game.map or not valid(Game.pawn) then return end
@@ -2960,12 +2971,12 @@ Coop.on("ping", function(from, rest)
     Ping.ping_spawn(name, x, y, z)
     local my = try(function() return Game.pawn:K2_GetActorLocation() end)
     local d = my and math.sqrt((my.X - x) ^ 2 + (my.Y - y) ^ 2 + (my.Z - z) ^ 2) / 100
-    Ping.ping_popup(d and ("pinged a spot %.0f m away"):format(d) or "pinged a spot", "ping", name)
+    Ping.ping_popup(d and ("pinged a spot %.0f m away (see map)"):format(d) or "pinged a spot (see map)", "ping", name)
 end)
 
 -- Keys come from ue4ss\Mods\PoppyCoop\keybinds.txt (written with the defaults on first run).
 -- Names are UE4SS key names: F1..F12, A..Z, ONE..NINE, NUM_ZERO..NUM_NINE, INS, HOME, END, PAGE_UP ...
-local KB = { teleport = "F6", buddy = "F7", record = "O", play = "P", ping = "T", status = "F11", chat = "Y", flashlight = "F" }   -- F10 is the UE4SS console key
+local KB = { teleport = "F6", buddy = "F7", record = "O", play = "P", ping = "T", status = "F11", chat = "Y", flashlight = "F", minimap = "N", bigmap = "M" }   -- F10 is the UE4SS console key
 do
     local fn = MOD_DIR .. "\\keybinds.txt"
     local f = io.open(fn, "r")
@@ -2982,13 +2993,27 @@ do
         f = io.open(fn, "w")
         if f then
             f:write("# PoppyCoop keys - change a key, save, restart the game. F8/F9 are left free for other mods.\n")
-            for _, k in ipairs({ "teleport", "buddy", "record", "play", "ping", "status", "chat", "flashlight" }) do f:write(k, "=", KB[k], "\n") end
+            for _, k in ipairs({ "teleport", "buddy", "record", "play", "ping", "status", "chat", "flashlight", "minimap", "bigmap" }) do f:write(k, "=", KB[k], "\n") end
             f:close()
         end
     end
 end
 if KB.status == "F10" then KB.status = "F11" end   -- 1.4.9: F10 opens the UE4SS console, never use it twice
+-- 1.7.8: record / replay movement are developer tools now (launcher: Launcher settings > Developer mode writes
+-- devmode=true). Without it their keys are not bound and don't block other keys (e.g. play=M -> big map gets M).
+if Config.devmode ~= true then KB.record, KB.play = nil, nil end
+-- 1.7.8: the map keys are new - an older keybinds.txt may already use M / N for something else (e.g. play=M):
+-- then they move to a free key
+for _, k in ipairs({ "minimap", "bigmap" }) do
+    local function taken(v) for o, ov in pairs(KB) do if o ~= k and ov == v then return true end end return false end
+    if taken(KB[k]) then
+        for _, v in ipairs({ "M", "N", "J", "K", "U", "H", "G" }) do
+            if not taken(v) then log("key %s for %s is already used - %s instead", KB[k], k, v); KB[k] = v; break end
+        end
+    end
+end
 local function bind(name, fn)
+    if not KB[name] then return end                         -- record / play without developer mode
     pcall(function() RegisterKeyBind(Key[KB[name]], function()
         local P2 = _G.PoppyCoop
         if P2 and P2.chat_is_open and P2.chat_is_open() then return end    -- typing in the chat box
@@ -3005,6 +3030,9 @@ bind("play", function() Ghost.keys[#Ghost.keys + 1] = "play" end)
 -- Chapter 1: the flashlight on a key (the game only switches it on by triggers - after F6 into the Huggy
 -- chase or a vent it stayed off)
 bind("flashlight", function() Game.flash_req = true end)
+-- 1.7.7: minimap on/off (coop_extra draws it)
+bind("minimap", function() local P2 = _G.PoppyCoop; if P2 and P2.minimap_toggle then P2.minimap_toggle() end end)
+bind("bigmap", function() local P2 = _G.PoppyCoop; if P2 and P2.bigmap_toggle then P2.bigmap_toggle() end end)
 log("keys: teleport=%s buddy=%s record=%s play=%s ping=%s status=%s chat=%s", KB.teleport, KB.buddy, KB.record, KB.play, KB.ping, KB.status, KB.chat)
 
 ----------------------------------------------------------------------- tick
@@ -3712,7 +3740,7 @@ end
 log("v%s loaded from %s | chapter %d%s | window %d | mode=%s name=%s host=%s:%d", VERSION, MOD_DIR, CHAPTER, EXPERIMENTAL and " (experimental)" or "", SLOT + 1, Config.mode, Config.name, Config.host_ip, Config.port)
 
 -- Expose for sibling modules (doors/puzzles etc. live in separate files)
-_G.PoppyCoop = { assets_changed = Game.assets_changed, crumb = crumb, late = late, Late = Late, Coop = Coop, Net = Net, Game = Game, Config = Config, log = log, valid = valid, try = try, CHAPTER = CHAPTER, load_async = load_async,
+_G.PoppyCoop = { KB = KB, TARGET_RGB = TARGET_RGB, net_now = function() net_poll(nil) end, PingList = function() return Ping.list end, assets_changed = Game.assets_changed, crumb = crumb, late = late, Late = Late, Coop = Coop, Net = Net, Game = Game, Config = Config, log = log, valid = valid, try = try, CHAPTER = CHAPTER, load_async = load_async,
                  Handlers = Handlers, MOD_DIR = MOD_DIR, Puppets = Puppets, Perf = Perf, Tint = Tint, G1A = G1A, SafeUE = SafeUE, G1_SHIFT = G1_SHIFT, M1_GRIP = M1_GRIP, G1_TIP = G1_TIP, game_time = function() return game_time end,
                  EXPERIMENTAL = EXPERIMENTAL, SLOT = SLOT }
 _G.PoppyCoop.chat_send = Ping.say

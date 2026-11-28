@@ -1569,8 +1569,12 @@ table.insert(P.Handlers.unload, function()
 end)
 -- 1.7.7: RegisterHook calls waiting to be made, a few per frame (each costs 1.5-6 ms - a whole class at once was
 -- 30-110 ms, a burst of classes whole seconds)
+-- every failed RegisterHook leaks a little C stack inside UE4SS 3.0.1 (enough of them: "C stack overflow" and
+-- the mod stops): a function that failed is never tried again, and after 20 failures in a session no new hooks
+HQ.nfail, HQ.stop = 0, false
 function HQ.register(cname, fname)
     local hp = cname .. ":" .. fname
+    if HQ.stop then return end
     -- the class may have streamed out since it was queued: a failed RegisterHook inside UE4SS leaks C stack
     -- (after ~40 of them: "C stack overflow" and the mod stops working) - only register a live function
     local fo = try(StaticFindObject, hp)
@@ -1588,7 +1592,12 @@ function HQ.register(cname, fname)
         local l = fname:lower()
         for _, w in ipairs(TRACE_WORDS) do if l:find(w, 1, true) then HookedFns[hp] = true end end
     else
-        HookedPath[hp] = nil; hook_fail = hook_fail + 1; trace("hook failed %s %s", hp, tostring(err))
+        HookedPath[hp] = true; hook_fail = hook_fail + 1; log("hook failed (not retried): %s", hp:match("([^/]+)$") or hp)
+        HQ.nfail = HQ.nfail + 1
+        if HQ.nfail >= 20 and not HQ.stop then
+            HQ.stop = true
+            log("hook registration stopped for this session after %d failures (UE4SS stack protection)", HQ.nfail)
+        end
     end
 end
 local function hook_class(cls, trace_everything)

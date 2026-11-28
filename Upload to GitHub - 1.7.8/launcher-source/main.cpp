@@ -362,6 +362,15 @@ static const std::unordered_map<std::wstring, std::wstring>& de_table() {
         { L"Smoother on weaker PCs, less heat", L"Ruhiger auf schwächeren PCs, weniger Hitze" },
         { L"On-screen messages", L"Meldungen im Spiel" },
         { L"Joined / died / teleport messages", L"Beigetreten / gestorben / Teleport-Meldungen" },
+        { L"Minimap", L"Minimap" },
+        { L"Map + friends top right, big map on its own key", L"Karte + Freunde oben rechts, große Karte per eigener Taste" },
+        { L"Flashlight (Chapter 1)", L"Taschenlampe (Chapter 1)" },
+        { L"Developer mode", L"Entwicklermodus" },
+        { L"Shows the record / replay movement keys (chapter settings).", L"Zeigt die Tasten zum Aufnehmen / Abspielen von Bewegungen (Kapitel-Einstellungen)." },
+        { L"Developer mode on: record / replay keys are in the chapter settings.", L"Entwicklermodus an: Aufnahme-Tasten sind jetzt in den Kapitel-Einstellungen." },
+        { L"Developer mode off.", L"Entwicklermodus aus." },
+        { L"Show / hide minimap", L"Minimap ein- / ausblenden" },
+        { L"Open / close the big map", L"Große Karte öffnen / schließen" },
         { L"Teleport to a friend", L"Zu einem Freund teleportieren" },
         { L"Show / hide buddy figure", L"Begleitfigur zeigen / verstecken" },
         { L"Record your movement", L"Bewegung aufnehmen" },
@@ -383,6 +392,10 @@ static const std::unordered_map<std::wstring, std::wstring>& de_table() {
         { L"Doors, items, puzzles - may not work or crash", L"Türen, Gegenstände, Rätsel - kann fehlschlagen oder abstürzen" },
         { L"F10 opens the game console - pick another key.", L"F10 öffnet die Spielkonsole - nimm eine andere Taste." },
         { L"PLAY ANOTHER", L"NOCH EINS" },
+        { L"CLOSE", L"SCHLIESSEN" },
+        { L"CLOSING...", L"WIRD BEENDET..." },
+        { L"Window ", L"Fenster " },
+        { L"Closing the game window...", L"Spielfenster wird geschlossen..." },
         { L"Started game window ", L"Spielfenster gestartet: " },
         { L"the game's .exe", L"die .exe des Spiels" },
         { L"Off = safer: their enemies can't reach you", L"Aus = sicherer: ihre Gegner erreichen dich nicht" },
@@ -424,6 +437,8 @@ static bool g_launch_after_install = false;
 static int g_starting_ch = -1;               // waiting for the game process to appear
 static ULONGLONG g_starting_t0 = 0;
 static bool g_running[8] = {};
+static std::vector<DWORD> g_pids[8];          // 1.7.8: game processes per chapter (poll timer) - close buttons
+static ULONGLONG g_closing_until = 0;          // "CLOSING..." on the play button after Close
 static Page g_news_back = Page::Chapter;      // page to go back to from the news page
 static std::vector<LogEntry> g_logs;         // Logs page: sessions + crashes of the selected chapter (read when opened)
 static int g_log_sel = 0;
@@ -1074,8 +1089,8 @@ static std::wstring make_report_zip(const Chapter& ch, const std::wstring& log, 
 // ------------------------------------------------------------------ chapter page parts
 static const int MX = 312;   // main area x
 static int MW = 636;         // main area width - grows with the window (set in paint)
-// window: layout space at 1x is at least 980x640; up to 1180x780 the layout gets more room, a bigger window zooms
-static const int MIN_W = 980, MIN_H = 640, BASE_W = 1180, BASE_H = 780;
+// window: layout space at 1x is at least 980x710 (10 keys + mod card in the settings); up to 1180x780 the layout gets more room, a bigger window zooms
+static const int MIN_W = 980, MIN_H = 710, BASE_W = 1180, BASE_H = 780;
 
 static void draw_colors(int x, int y) {
     for (int i = 0; i < 7; i++) {
@@ -1259,15 +1274,42 @@ static void draw_play_bar(Chapter& c, int y) {
     else if (iv != MOD_VERSION) { st = tr(L"Update available: v") + iv + L" to v" MOD_VERSION L" - installs when you press Play"; col = C_WARN; }
     else st = tr(L"Co-op mod v") + iv + tr(L" installed");
     circle(MX + 6, y + 13, 4, col);
-    text(R(MX + 18, y + 3, MW - 260, 20), st, F_SMALL, col, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+    // room left of the play button (split screen: minus the window close buttons)
+    const int ncols = (g_running[g_sel] && g_multi && !g_installing) ? (int)(std::min<size_t>(g_pids[g_sel].size(), 8) + 1) / 2 : 0;
+    const int TW = MW - 260 - ncols * 126;
+    text(R(MX + 18, y + 3, TW, 20), st, F_SMALL, col, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
     std::wstring room = g_prof.tab == 0 ? tr(L"Public lobby") : (g_prof.tab == 1 ? tr(L"Your room ") + g_prof.code : tr(L"Room ") + (g_prof.join_code.empty() ? L"-" : g_prof.join_code));
-    text(R(MX + 18, y + 24, MW - 260, 20), tr(L"Playing as ") + g_prof.name + L"  \x00B7  " + room + L"  \x00B7  " + g_servers[g_srv].name, F_SMALL, C_DIM, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
-    text(R(MX + 18, y + 44, MW - 260, 20), tr(L"F6 takes you to a friend - even to their later checkpoint."), F_SMALL, C_DIM, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+    text(R(MX + 18, y + 24, TW, 20), tr(L"Playing as ") + g_prof.name + L"  \x00B7  " + room + L"  \x00B7  " + g_servers[g_srv].name, F_SMALL, C_DIM, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+    text(R(MX + 18, y + 44, TW, 20), tr(L"F6 takes you to a friend - even to their later checkpoint."), F_SMALL, C_DIM, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     std::wstring label = tr(L"PLAY");
     bool en = true;
-    if (g_running[g_sel] && g_multi && !g_installing) label = tr(L"PLAY ANOTHER");
-    else if (g_running[g_sel]) { label = L"IN GAME"; en = false; }
+    const bool closing = g_running[g_sel] && GetTickCount64() < g_closing_until;
+    if (g_running[g_sel] && g_multi && !g_installing) {
+        label = tr(L"PLAY ANOTHER");
+        // split screen / several games: a small close button per game window, left of PLAY ANOTHER
+        // (two rows, as many columns as needed)
+        const std::vector<DWORD>& pids = g_pids[g_sel];
+        const int n = (int)std::min<size_t>(pids.size(), 8), CW = 120, ncol = (n + 1) / 2;
+        for (int k = 0; k < n; k++) {
+            const int col = k / 2, row = k % 2;                 // window 1 / 2 in the left column
+            const int bx = MX + MW - 220 - 10 - ncol * (CW + 6) + 6 + col * (CW + 6);
+            DWORD pid = pids[k];
+            button(bx, y + row * 34, CW, 30, L"\x00D7  " + tr(L"Window ") + std::to_wstring(k + 1), Btn::Ghost, [pid] {
+                close_pids_async({ pid });
+                toast(tr(L"Closing the game window..."));
+            });
+        }
+    }
+    else if (closing) { label = tr(L"CLOSING..."); en = false; }
+    else if (g_running[g_sel]) {
+        // 1.7.8: one game: the button closes it (like a click on the game's X - it may still save first)
+        button(MX + MW - 220, y, 220, 64, tr(L"CLOSE"), Btn::Danger, [] {
+            close_pids_async(g_pids[g_sel].empty() ? game_pids(cur()) : g_pids[g_sel]);
+            g_closing_until = GetTickCount64() + 8000;
+        });
+        return;
+    }
     else if (g_installing) { progress_button(MX + MW - 220, y, 220, 64, L"INSTALLING"); return; }
     else if (g_starting_ch == g_sel) { label = L"STARTING..."; en = false; }
     button(MX + MW - 220, y, 220, 64, label, Btn::Primary, [] { do_play(); }, en);
@@ -1379,7 +1421,7 @@ static void set_key(UINT vk) {
     else if (k == L"F10") toast(tr(L"F10 opens the game console - pick another key."));
     else {
         for (int i = 0; i < (int)c.keys.size(); i++)
-            if (i != g_capture && c.keys[i].value == k) { c.keys[i].value = c.keys[g_capture].value; toast(tr(L"Swapped with \"") + std::wstring(c.keys[i].label) + L"\"."); }
+            if (i != g_capture && !key_hidden(c.keys[i]) && c.keys[i].value == k) { c.keys[i].value = c.keys[g_capture].value; toast(tr(L"Swapped with \"") + std::wstring(c.keys[i].label) + L"\"."); }
         c.keys[g_capture].value = k;
         if (game_key(k)) toast(tr(L"Careful: the game uses ") + key_label(k) + tr(L" too."));
         apply_keys_everywhere(c);
@@ -1404,24 +1446,34 @@ static void draw_settings(int h) {
     int y = 92;
     const int KW = std::max(300, std::min(370, MW - 470));   // left column: 300 wide, more in a bigger window
     const int BW = (KW - 44) / 2;                            // half-width button in it
-    RECT kc = R(MX, y, KW, 254);
+    std::vector<int> vis;                          // keys shown here (record / play only in developer mode)
+    for (int i = 0; i < (int)c.keys.size(); i++) if (!key_hidden(c.keys[i])) vis.push_back(i);
+    const int nk = (int)vis.size();
+    // 1.7.8: the card grows with the number of keys (10 keys since the map keys; the old fixed 254 px card
+    // let the last rows run under "Reset keys" and out of the card). Row step from the room the window has.
+    const int MOD_H = 214, GAP = 12, KTOP = 40, KBOT = 50;
+    const int kroom = h - 44 - y - GAP - MOD_H - KTOP - KBOT;
+    const int kstep = std::max(25, std::min(44, nk ? kroom / nk : 44)), kh = std::min(34, kstep - 3);
+    const int keys_h = KTOP + nk * kstep + KBOT;
+    RECT kc = R(MX, y, KW, keys_h);
     fill(kc, C_CARD, 14);
     text(R(MX + 18, y + 14, KW - 40, 18), tr(L"KEYS"), F_SMALL, acc_text(), DT_LEFT | DT_SINGLELINE);
-    const size_t nk = c.keys.size();               // up to 6 keys fit the card
-    const int kstep = nk > 6 ? 25 : nk > 5 ? 29 : nk > 4 ? 35 : 44, kh = nk > 6 ? 23 : nk > 5 ? 26 : nk > 4 ? 30 : 34;
-    for (int i = 0; i < (int)c.keys.size(); i++) {
-        int ry = y + 40 + i * kstep;
+    for (int row = 0; row < nk; row++) {
+        const int i = vis[row];
+        int ry = y + 40 + row * kstep;
         text(R(MX + 18, ry, KW - 130, kh), tr(c.keys[i].label), F_SMALL, C_TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         bool cap = g_capture == i;
         std::wstring lbl = cap ? L"press a key" : key_label(c.keys[i].value);
         button(MX + KW - 110, ry, 92, kh, lbl, cap ? Btn::Primary : Btn::Secondary, [i] { g_capture = g_capture == i ? -1 : i; g_focus = {}; });
     }
-    button(MX + 18, y + 218, 150, 26, tr(L"Reset keys"), Btn::Ghost, [] {
+    const int ky = y + keys_h - 40;                // "Reset keys" row at the bottom of the card
+    button(MX + 18, ky, 150, 26, tr(L"Reset keys"), Btn::Ghost, [] {
         Chapter& ch = cur();
         for (auto& k : ch.keys) k.value = k.def;
+        fix_map_keys(ch);
         apply_keys_everywhere(ch); toast(tr(L"Keys reset to the defaults."));
     });
-    text(R(MX + 176, y + 214, KW - 180, 34), tr(L"Click a key, then press the new one"), F_SMALL, C_DIM);
+    text(R(MX + 176, ky - 4, KW - 180, 34), tr(L"Click a key, then press the new one"), F_SMALL, C_DIM);
 
     // sync options
     const int SX = MX + KW + 12, SW = MW - KW - 12;
@@ -1450,8 +1502,8 @@ static void draw_settings(int h) {
     text(R(SX + 18, y + card_h - 26, SW - 36, 20), tr(L"Use the same settings as your friends."), F_SMALL, C_DIM, DT_LEFT | DT_SINGLELINE);
 
     // folder + mod
-    int my = y + 266;
-    RECT mc = R(MX, my, KW, 214);
+    int my = y + keys_h + GAP;
+    RECT mc = R(MX, my, KW, MOD_H);
     fill(mc, C_CARD, 14);
     text(R(MX + 18, my + 14, KW - 40, 18), tr(L"CO-OP MOD"), F_SMALL, acc_text(), DT_LEFT | DT_SINGLELINE);
     std::wstring iv = inst_ver(c);
@@ -1780,6 +1832,17 @@ static void set_experimental(bool on) {
     if (on) toast(tr(L"Experimental chapters are on - pick Chapter 3, 4 or 5 on the left."));
 }
 
+// developer mode (1.7.8): record / play keys appear in the chapter settings and the mod binds them (config devmode=true)
+static void set_dev_mode(bool on) {
+    g_dev = on;
+    ini_set(L"Launcher", L"DevMode", on ? L"1" : L"0");
+    for (auto& ch : g_ch) {
+        fix_map_keys(ch);                              // play=M etc. may clash with the map keys again
+        if (playable(ch)) { chapter_save_settings(ch); if (!inst_ver(ch).empty()) write_mod_settings(ch, g_prof); }
+    }
+    toast(on ? tr(L"Developer mode on: record / replay keys are in the chapter settings.") : tr(L"Developer mode off."));
+}
+
 static void draw_app(int h) {
     text(R(MX, 28, MW, 18), tr(L"LAUNCHER"), F_SMALL, acc_text(), DT_LEFT | DT_SINGLELINE);
     text(R(MX, 46, MW, 40), tr(L"Launcher settings"), F_H1, C_TEXT, DT_LEFT | DT_SINGLELINE);
@@ -1837,12 +1900,15 @@ static void draw_app(int h) {
     text(R(MX, 376, MW, 20), tr(L"\"My figure colour\" follows the colour you play with (Name & colour)."), F_SMALL, C_DIM, DT_LEFT | DT_SINGLELINE);
 
     // animations
-    auto row = [](int y, int k, const wchar_t* title, const wchar_t* hint, bool on, std::function<void()> fn) {
-        RECT ar = R(MX, y, MW, 48);
+    // x0 / w: a row can share its line with another one (half width), default = the full width
+    auto row = [](int y, int k, const wchar_t* title, const wchar_t* hint, bool on, std::function<void()> fn, int x0 = -1, int w = -1) {
+        if (x0 < 0) x0 = MX;
+        if (w < 0) w = MW;
+        RECT ar = R(x0, y, w, 48);
         fill(ar, mix(C_CARD, C_CARD2, anim(akey(26, k, 0), hover(ar) ? 1.0 : 0.0, 16)), 12);
-        text(R(MX + 18, y + 5, MW - 100, 20), tr(title), F_BOLD, C_TEXT, DT_LEFT | DT_SINGLELINE);
-        text(R(MX + 18, y + 25, MW - 100, 18), tr(hint), F_SMALL, C_DIM, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
-        draw_toggle(MX + MW - 60, y + 13, on);
+        text(R(x0 + 18, y + 5, w - 100, 20), tr(title), F_BOLD, C_TEXT, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+        text(R(x0 + 18, y + 25, w - 90, 18), tr(hint), F_SMALL, C_DIM, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+        draw_toggle(x0 + w - 60, y + 13, on);
         click(ar, fn);
     };
     row(410, 0, L"Animations", L"Smooth fades and movements. Turn off on very slow PCs.", g_anims, [] { g_anims = !g_anims; save_app_prefs(); });
@@ -1861,7 +1927,11 @@ static void draw_app(int h) {
             if (f != INVALID_HANDLE_VALUE) { DWORD w; WriteFile(f, "0\n", 2, &w, nullptr); CloseHandle(f); }
         }
     });
-    if (FEATURE_ONLINE) row(670, 4, L"Send crash reports", L"After a crash, send the error and the mod log to the developers (no user names).", g_crashrep == 1, [] { g_crashrep = g_crashrep == 1 ? 0 : 1; save_app_prefs(); if (g_crashrep == 1) maybe_report_crashes(); });
+    const int HW = (MW - 10) / 2;                  // last line: crash reports | developer mode
+    if (FEATURE_ONLINE) row(670, 4, L"Send crash reports", L"After a crash, send the error and the mod log to the developers (no user names).", g_crashrep == 1, [] { g_crashrep = g_crashrep == 1 ? 0 : 1; save_app_prefs(); if (g_crashrep == 1) maybe_report_crashes(); }, MX, HW);
+    // 1.7.8: developer tools (record / replay your movement) only with developer mode
+    row(670, 6, L"Developer mode", L"Shows the record / replay movement keys (chapter settings).", g_dev, [] { set_dev_mode(!g_dev); },
+        FEATURE_ONLINE ? MX + HW + 10 : MX, FEATURE_ONLINE ? MW - HW - 10 : MW);
     row(566, 3, L"Automatic updates", L"Install a new version by itself when the launcher starts.", g_autoupd, [] { g_autoupd = !g_autoupd; save_app_prefs(); if (g_autoupd) maybe_auto_update(); });
     (void)h;
 }
@@ -2301,26 +2371,7 @@ static std::string g_offer_dismissed;
 static int g_restart_ch = -1;
 static ULONGLONG g_restart_t0 = 0;
 static void kill_game(const Chapter& c) {
-    if (c.shipping.empty()) return;
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return;
-    PROCESSENTRY32W pe = { sizeof(pe) };
-    for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
-        if (_wcsicmp(pe.szExeFile, c.shipping.c_str()) != 0) continue;
-        // 1.7.7: ask the game to close first (WM_CLOSE to its windows) and give it 5 s - a hard kill while it
-        // was saving left empty save files (SG_Graphics2.sav: options menu broken, settings stuck)
-        DWORD pid = pe.th32ProcessID;
-        HANDLE ph = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
-        if (!ph) continue;
-        EnumWindows([](HWND w, LPARAM lp) -> BOOL {
-            DWORD wp = 0; GetWindowThreadProcessId(w, &wp);
-            if (wp == (DWORD)lp && IsWindowVisible(w)) PostMessageW(w, WM_CLOSE, 0, 0);
-            return TRUE;
-        }, (LPARAM)pid);
-        if (WaitForSingleObject(ph, 5000) != WAIT_OBJECT_0) TerminateProcess(ph, 0);
-        CloseHandle(ph);
-    }
-    CloseHandle(snap);
+    for (DWORD pid : game_pids(c)) close_pid(pid);
 }
 static const SyncOpt* sync_opt(const Chapter& c, const std::wstring& id) {
     for (auto& o : c.sync) if (id == o.id) return &o;
@@ -2937,6 +2988,10 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             bool changed = false;
             for (size_t i = 0; i < g_ch.size() && i < 8; i++) {
                 bool r = game_running(g_ch[i]);
+                if (r || !g_pids[i].empty()) {
+                    std::vector<DWORD> pv = r ? game_pids(g_ch[i]) : std::vector<DWORD>();
+                    if (pv != g_pids[i]) { g_pids[i] = pv; changed = true; }
+                }
                 if (r != g_running[i]) {
                     if (!r) { g_crash_check_at = GetTickCount64() + 10000; archive_logs(g_ch[i]); }   // the crash reporter writes its folder after the exit
                     g_running[i] = r; changed = true;

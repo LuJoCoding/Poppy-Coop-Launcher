@@ -50,6 +50,7 @@ end
 -- or type a text and press Enter (Esc closes). Built from plain UMG widgets (UserWidget + WidgetTree
 -- constructed here). If that fails, the old floating text in front of the camera is used.
 local Popup = { list = {}, actors = {}, cls = nil, off = false }
+local Radar = { on = Cfg.minimap == true or Cfg.minimap == "true", req = false }   -- 1.7.7 minimap state
 local popups_tick        -- defined below; exported for offline use (trailer ghosts)
 local POPUP_TIME, POPUP_MAX = 4.5, 3
 local UI = { state = "new", feed = {}, FEED_MAX = 6, FEED_TIME = 7, CHAT_TIME = 11, FADE = 0.6, seq = 0,
@@ -200,6 +201,7 @@ function UI.build()
     UI.stat = UI.box(UI.statbox, { 16, 10, 18, 12 }, 0.82)
     UI.place(UI.stat, 1, 0, 1, 0, -24, 24)
     UI.vis(UI.stat, false)
+    do local okr, er = pcall(UI.radar_build); if not okr then log("minimap build failed: %s", tostring(er)) end end
     -- chat menu: left, below the feed
     local cv = UI.new("VerticalBox")
     UI.vadd(cv, UI.text("CHAT", 18, UI.KIND.chat, true), 0)
@@ -244,6 +246,8 @@ function UI.drop()
     UI.widget, UI.canvas, UI.chatpanel, UI.feedbox, UI.input, UI.tree = nil, nil, nil, nil, nil, nil
     UI.stat, UI.statbox, UI.stat_lines, UI.stat_title = nil, nil, nil, nil
     UI.rows, UI.world, UI.dirty = {}, nil, true
+    UI.radar = nil
+    if UI.mapcam_drop then UI.mapcam_drop() end
     if UI.chat then UI.chat.open = false end
 end
 table.insert(Handlers.unload, function() UI.drop() end)
@@ -322,8 +326,10 @@ end
 function UI.input_mode(ui)
     local pc, wbl = Game.pc, UI.wbl
     if not (valid(pc) and wbl) then return end
-    -- (Chapter 1 runs on UE5, where both functions have an extra bFlushInput parameter)
-    local ue5 = P.CHAPTER == 1
+    -- (Chapter 1 and 3-5 run on UE5, where both functions have an extra bFlushInput parameter; only Chapter 2
+    -- is UE4. 1.7.8: was "Chapter 1 only" - in Chapter 3 every chat open/close failed, ~150 engine errors in a
+    -- few minutes, and the game crashed inside UE4SS)
+    local ue5 = P.CHAPTER ~= 2
     if ui then
         if ue5 then pcall(function() wbl:SetInputMode_UIOnlyEx(pc, UI.input, 0, false) end)
         else pcall(function() wbl:SetInputMode_UIOnlyEx(pc, UI.input, 0) end) end
@@ -439,6 +445,619 @@ local function popups_tick_fallback()
     Popup.dirty = false
 end
 
+-- minimap (radar) -------------------------------------------------------------------------------------------
+-- 1.7.7: optional (launcher switch "Minimap", key N toggles): top right, you in the middle; since 1.7.8 the map
+-- stays north-up and you are a triangle pointing where you look. Friends are dots in their colour with name, distance and height difference (+/- metres);
+-- outside the range they stick to the edge. Pings show as a red "!". Widgets only - nothing in the world.
+-- 1.7.8: dots / arrow 30 per second, picture 15 per second (4 per second looked like 5 fps lag);
+-- big map ~80 % of the screen height (BIG = half its size in slate units, 1080 units = screen height)
+-- ranges = world units from the centre to the edge (1.7.8: big map 80 m -> 35 m: at 80 m the building was a
+-- small island in a black square)
+-- Chapter 2: the picture is taken in turns into STACK pictures that lie on top of each other (opacity 1, 1/2,
+-- 1/3, 1/4 = their average). Its dithered materials need the game's temporal AA, which a capture doesn't have:
+-- one picture alone is full of coloured dots that change every time; the average evens them out.
+UI.MAP_STACK = 1
+-- (the dots turned out to be a fixed pattern, not flicker - stacking didn't help; Chapter 2 renders at twice the
+-- size with mip maps instead, so the picture is averaged down when it is drawn)
+UI.MAP_RT_CH2 = 1024
+-- friend triangle colours (the launcher's body colours)
+UI.TRI_COLORS = { "yellow", "orange", "red", "pink", "purple", "green", "teal", "blue" }
+UI.RADAR = { R = 110, RANGE = 1200, X = -24, Y = 24, MAX = 8, HZ = 1 / 30,
+    BIG = 430, BIG_RANGE = 3500, CAP_HZ = 1 / 15, UP = 240, FLOOR_STEP = 250, FLOOR_WAIT = 1.5, MAX_RANGE = 20000, BIG_OPACITY = 0.8, RT = 1024 }   -- 1.7.8: RT 512 -> 1024 + mip maps (sharper big map)
+-- the map picture: a camera looking straight down from just above your head (ceilings above you are not in
+-- the picture), orthographic, the lit picture brightened (colour gain) so dark areas stay readable.
+-- One camera for both maps: it films the small or the big area, whichever is shown, 4 times a second.
+local MapCam = {}
+function MapCam.drop()
+    MapCam.cap, MapCam.comp, MapCam.rt, MapCam.world, MapCam.rts = nil, nil, nil, nil, nil
+    MapCam.hidden, MapCam.blend, MapCam.hide_at, MapCam.fogs = {}, {}, nil, {}
+    MapCam.vlights, MapCam.vnear, MapCam.vnear_at = {}, {}, nil
+end
+-- 1.7.8: things the map camera must not show (only for the camera - the game still draws them):
+-- * meshes with a translucent / additive material: the levels' fog and colour boxes ("FogDense", "FOGCAVE",
+--   "ColorFade_HoleFade" ...) - huge boxes around rooms that came out as white / blue plates over the map
+-- * lamps: small actors that own a light (their glowing lamp mesh was a bright spot; the light itself stays)
+-- One pass over the level (~1 ms per 50 actors), when the camera starts and every 30 s while a map is open.
+-- (A material that isn't valid must not be touched: calling into it hung the game.)
+MapCam.hidden, MapCam.blend, MapCam.fogs, MapCam.vlights, MapCam.vnear = {}, {}, {}, {}, {}
+-- 1.7.8: Chapter 2 auto brightness (like the eye adaptation in the game): once a second 16 pixels of the
+-- picture are read (~1-2 ms) and the colour gain moves towards a mid brightness of the lit parts (black = outside
+-- the level, not counted). One fixed gain was too dark in dark rooms and too glaring in the Game Station.
+MapCam.AE = { TARGET = 55, MIN = 1.2, MAX = 5, EVERY = 1 }
+function MapCam.auto_gain(comp)
+    local A, t = MapCam.AE, now()
+    if MapCam.ae_at and t - MapCam.ae_at < A.EVERY then return end
+    MapCam.ae_at = t
+    local krl = MapCam.krl or StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary")
+    MapCam.krl = krl
+    local w, rt = UEHelpers.GetWorld(), MapCam.rt
+    local size = UI.MAP_RT_CH2
+    local sum, n = 0, 0
+    for i = 1, 4 do for j = 1, 4 do
+        local px = krl:ReadRenderTargetPixel(w, rt, math.floor(size * (i - 0.5) / 4), math.floor(size * (j - 0.5) / 4))
+        local v = ((px.R or 0) + (px.G or 0) + (px.B or 0)) / 3
+        if v > 6 then sum, n = sum + v, n + 1 end
+    end end
+    if n < 3 then return end
+    local avg = sum / n
+    local g = MapCam.tint or 3
+    local want = math.max(A.MIN, math.min(A.MAX, g * (A.TARGET / math.max(avg, 4)) ^ 0.6))
+    MapCam.tint = g + (want - g) * 0.5              -- half way each second: no visible jumps
+end
+-- Chapter 2: raw base colour picture -> opaque shown picture (cleared black, raw added on top, brightened)
+function MapCam.composite()
+    local krl = MapCam.krl or StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary")
+    MapCam.krl = krl
+    local w, rt, raw = UEHelpers.GetWorld(), MapCam.rt, MapCam.raw
+    if not (valid(rt) and valid(raw)) then return end
+    krl:ClearRenderTarget2D(w, rt, { R = 0, G = 0, B = 0, A = 1 })
+    local cv = {}
+    krl:BeginDrawCanvasToRenderTarget(w, rt, cv, {}, cv)
+    local T, N = MapCam.tint or 3, UI.MAP_RT_CH2
+    pcall(function()
+        cv.Canvas:K2_DrawTexture(raw, { X = 0, Y = 0 }, { X = N, Y = N }, { X = 0, Y = 0 }, { X = 1, Y = 1 },
+            { R = T, G = T, B = T, A = 1 }, 3, 0, { X = 0.5, Y = 0.5 })   -- 3 = additive: the alpha stays 1
+    end)
+    krl:EndDrawCanvasToRenderTarget(w, cv)
+end
+-- the lamps near you (once a second): only these are touched around each capture
+function MapCam.near_lights(me, width)
+    local t = now()
+    if MapCam.vnear_at and t - MapCam.vnear_at < 1 then return MapCam.vnear end
+    MapCam.vnear_at = t
+    local out, R = {}, width * 0.75 + 1500
+    for _, e in ipairs(MapCam.vlights) do
+        if math.abs(e.x - me.X) < R and math.abs(e.y - me.Y) < R then out[#out + 1] = e end
+    end
+    MapCam.vnear = out
+    return out
+end
+function MapCam.hide_scan(comp)
+    local t0, n = os.clock(), 0
+    local hidden, blend = MapCam.hidden, MapCam.blend
+    local function hide(a)
+        comp:HideActorComponents(a, true); n = n + 1
+    end
+    for _, a in ipairs(FindAllOf("StaticMeshActor") or {}) do
+        pcall(function()
+            local k = a:GetAddress()
+            if hidden[k] ~= nil then return end
+            hidden[k] = false
+            local mi = a.StaticMeshComponent:GetMaterial(0)
+            if not mi or not mi:IsValid() then return end
+            local mk = mi:GetAddress()
+            local b = blend[mk]
+            if b == nil then
+                local base = mi:GetBaseMaterial()
+                b = (base and base:IsValid()) and (tonumber(base.BlendMode) or 0) or 0
+                blend[mk] = b
+            end
+            if b >= 2 then hidden[k] = true; hide(a) end
+        end)
+    end
+    for _, cn in ipairs({ "PointLightComponent", "SpotLightComponent", "RectLightComponent" }) do
+        for _, c in ipairs(FindAllOf(cn) or {}) do
+            pcall(function()
+                local o = c:GetOwner()
+                if not o or not o:IsValid() then return end
+                local k = o:GetAddress()
+                if hidden[k] ~= nil then return end
+                hidden[k] = false
+                -- lamp blueprints by name ("LongLight" ceiling tubes are 4 m long), anything else only when small
+                local cls = (o:GetClass():GetFName():ToString() or ""):lower()
+                local lampish = cls:find("light", 1, true) or cls:find("lamp", 1, true)
+                local org, ext = {}, {}
+                o:GetActorBounds(false, org, ext, false)
+                local small = (ext.X or 1e9) < 300 and (ext.Y or 1e9) < 300 and (ext.Z or 1e9) < 300
+                if lampish or small then hidden[k] = true; hide(o) end
+            end)
+        end
+    end
+    -- lamps with volumetric scattering (light in the fog): from above each one was a big glowing ball (CH2
+    -- ceiling lamps use 5x). Kept by path - streamed levels can free them; switched off only for the capture.
+    -- (only lights not seen before: the full pass took ~75 ms every time)
+    for _, cn in ipairs(MapCam.SCATTER_OFF and { "PointLightComponent", "SpotLightComponent", "RectLightComponent" } or {}) do
+        for _, c in ipairs(FindAllOf(cn) or {}) do
+            pcall(function()
+                local k = "v" .. c:GetAddress()
+                if hidden[k] ~= nil then return end
+                hidden[k] = false
+                local v = tonumber(c.VolumetricScatteringIntensity) or 0
+                if v > 0.01 then
+                    local l = c:K2_GetComponentLocation()          -- (lamps don't move: position kept for the near check)
+                    MapCam.vlights[#MapCam.vlights + 1] = { path = c:GetFullName():match("^%S+ (.+)$"), v = v, x = l.X, y = l.Y }
+                end
+            end)
+        end
+    end
+    MapCam.vnear_at = nil
+    local ms = (os.clock() - t0) * 1000
+    if n > 0 or ms > 8 then log("map camera: %d fog boxes / lamps hidden, %d glowing lights (%.0f ms)", n, #MapCam.vlights, ms) end
+end
+-- show the camera pictures in a map view (its stacked images); opacity on the whole stack
+function MapCam.bind(v, op)
+    if not v or not MapCam.rts then return end
+    for k, img in ipairs(v.imgs) do
+        pcall(function() img:SetBrushResourceObject(MapCam.rts[k] or MapCam.rt) end)
+    end
+    pcall(function() v.pic:SetRenderOpacity(op) end)
+end
+table.insert(Handlers.unload, MapCam.drop)
+UI.mapcam_drop = MapCam.drop
+function MapCam.new_rt(krl, world)
+    local N = UI.MAP_RT_CH2
+    if P.CHAPTER ~= 2 then   -- (UE5 - Chapter 1 and 3-5: one more parameter)
+        return krl:CreateRenderTarget2D(world, N, N, 2, { R = 0, G = 0, B = 0, A = 1 }, false, false)
+    end
+    return krl:CreateRenderTarget2D(world, N, N, 2, { R = 0, G = 0, B = 0, A = 1 }, false)
+end
+function MapCam.ensure()
+    local world = UEHelpers.GetWorld()
+    local wa = valid(world) and try(function() return world:GetAddress() end)
+    if MapCam.cap and MapCam.world == wa then return true end
+    MapCam.drop()
+    if MapCam.failed or not wa then return false end
+    local ok, err = pcall(function()
+        local krl = StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary")
+        local rts = {}
+        for k = 1, UI.MAP_STACK do
+            local rt
+            -- (no mip maps: the canvas copy doesn't update them - the small map read black ones)
+            rt = MapCam.new_rt(krl, world)
+            if not valid(rt) then error("no render target") end
+            rts[k] = rt
+        end
+        local rt = rts[1]
+        -- 1.7.8: Chapter 2 draws the map from the surfaces' own colours (no light, fog, glow or noise):
+        -- an orthographic "base colour" capture into a raw picture (it has no alpha = invisible as is), copied
+        -- each time onto an opaque one with additive blending and a brightness factor (canvas) - that one is shown
+        -- (since 1.7.8 also Chapter 1: its dark corridors - flashlight parts, Huggy chase - were black on the map)
+        MapCam.unlit = true
+        if MapCam.unlit then
+            MapCam.raw = MapCam.new_rt(krl, world)
+            if not valid(MapCam.raw) then error("no raw render target") end
+            MapCam.tint = MapCam.tint or 3
+        end
+        local cls = StaticFindObject("/Script/Engine.SceneCapture2D")
+        local cap = world:SpawnActor(cls, { X = 0, Y = 0, Z = 0 }, { Pitch = -90, Yaw = 0, Roll = 0 })
+        if not valid(cap) then error("no capture actor") end
+        local c = cap.CaptureComponent2D
+        -- Chapter 1 (UE5): orthographic from just above your head. Chapter 2 (UE4): its orthographic captures
+        -- come out black (no light), so a perspective camera high above you whose near clip plane cuts away
+        -- everything more than UP above you (the ceilings) - lit, but brightened a lot more
+        MapCam.persp = false
+        c.ProjectionType = MapCam.persp and 0 or 1
+        c.OrthoWidth = UI.RADAR.RANGE * 2
+        if MapCam.persp then c.FOVAngle = 2 * math.deg(math.atan(4 / 3)) end   -- 106 deg: height = 3/4 of the range
+        -- SCS_FinalColorLDR: the lit picture (base colour alone writes alpha 0 = an invisible image); brightened
+        -- in the widget (ColorAndOpacity > 1) so dark rooms stay readable
+        c.CaptureSource = MapCam.unlit and 7 or 2      -- 7 = SCS_BaseColor
+        pcall(function() c.bAutoCalculateOrthoPlanes = true end)   -- (UE5: else large areas came out black)
+        -- brighter and a bit more contrast (exposure settings are ignored by captures; colour gain works)
+        pcall(function()
+            local pp = c.PostProcessSettings
+            -- (Chapter 2: 6 washed the rooms out to white; 1.3 was too dark; with the 1024 + mip map picture the
+            -- noise is gone, so 2.6 - tested 2026-11-28)
+            local gain = MapCam.persp and 2.6 or 1.7
+            pp.bOverride_ColorGain = true; local g = pp.ColorGain; g.X, g.Y, g.Z, g.W = gain, gain, gain, gain
+            pp.bOverride_ColorGamma = true; local m = pp.ColorGamma; m.X, m.Y, m.Z, m.W = 1.2, 1.2, 1.2, 1.2
+        end)
+        if MapCam.persp then
+            -- CH2: depth of field / bloom turned the top view into blurry light blobs (tested 2026-11-27)
+            local pp = c.PostProcessSettings
+            -- film grain / AO / SSR without a history made the coloured dots that changed with every picture
+            for k, v in pairs({ BloomIntensity = 0, DepthOfFieldFstop = 32, DepthOfFieldFocalDistance = 100000,
+                                DepthOfFieldScale = 0, MotionBlurAmount = 0, LensFlareIntensity = 0, VignetteIntensity = 0,
+                                GrainIntensity = 0, GrainJitter = 0, AmbientOcclusionIntensity = 0,
+                                ScreenSpaceReflectionIntensity = 0, SceneFringeIntensity = 0 }) do
+                pcall(function() pp["bOverride_" .. k] = true; pp[k] = v end)
+            end
+        end
+        pcall(function() c.PostProcessBlendWeight = 1 end)
+        c.bCaptureEveryFrame = false
+        c.bCaptureOnMovement = false
+        c.TextureTarget = MapCam.unlit and MapCam.raw or rt
+        MapCam.cap, MapCam.comp, MapCam.rt, MapCam.world = cap, c, rt, wa
+        MapCam.rts, MapCam.idx = rts, 1
+    end)
+    if not ok then
+        MapCam.fails = (MapCam.fails or 0) + 1
+        log("map camera failed (%d): %s", MapCam.fails, tostring(err))
+        if MapCam.fails >= 3 then MapCam.failed = true; log("map picture off - radar dots only") end
+        return false
+    end
+    if UI.radar then MapCam.bind(UI.radar.small, 0.92); MapCam.bind(UI.radar.big, UI.RADAR.BIG_OPACITY) end
+    log("map camera ready")
+    return true
+end
+-- height of the first thing straight above you (ceiling), nil if nothing up to top_z
+function MapCam.ceiling(pawn, me, top_z)
+    MapCam.ksl = MapCam.ksl or StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
+    local ksl = MapCam.ksl
+    if not valid(ksl) or not valid(pawn) then return nil end
+    local hit = {}
+    local ok = try(function() return ksl:LineTraceSingle(pawn, { X = me.X, Y = me.Y, Z = me.Z + 20 }, { X = me.X, Y = me.Y, Z = top_z },
+        0, false, { pawn }, 0, hit, true, { R = 1, G = 0, B = 0, A = 1 }, { R = 0, G = 1, B = 0, A = 1 }, 0) end)
+    if ok == true and hit.ImpactPoint then return hit.ImpactPoint.Z end
+    return nil
+end
+function MapCam.shoot(me, yawdeg, width)
+    if not MapCam.ensure() then return end
+    local cap, comp = MapCam.cap, MapCam.comp
+    local pawn = Game.pawn
+    local function go()
+        if MapCam.cap ~= cap or MapCam.busy then return end
+        MapCam.busy = true                              -- (a capture can run game code that ticks us again)
+        pcall(function()
+            -- your own body / GrabPack hands are not in the picture (they covered the middle)
+            if pawn ~= MapCam.hidden_pawn and valid(pawn) then
+                MapCam.hidden_pawn = pawn
+                pcall(function() comp:HideActorComponents(pawn, true) end)
+            end
+            -- 1.7.8: height from the ground you last stood on - a jump moved the camera up and showed things
+            -- that were cut off before; now they are always in (UP 150 -> 240) and a jump changes nothing
+            -- 1.7.8: the floor you are on, not your height: boxes, steps and jumps (up to FLOOR_STEP) don't move
+            -- it; only staying FLOOR_STEP higher / lower for FLOOR_WAIT s (a real floor change) does
+            local falling = try(function() return pawn.CharacterMovement:IsFalling() end)
+            local C, t = UI.RADAR, now()
+            local fz = MapCam.floor_z
+            if not fz or math.abs(me.Z - fz) > 3000 then fz = me.Z; MapCam.floor_z, MapCam.floor_new = fz, nil  -- teleport / level change
+            elseif not falling then
+                if math.abs(me.Z - fz) > C.FLOOR_STEP then
+                    local nw = MapCam.floor_new
+                    if not nw or math.abs(nw.z - me.Z) > 60 then MapCam.floor_new = { z = me.Z, t = t }
+                    elseif t - nw.t > C.FLOOR_WAIT then fz = me.Z; MapCam.floor_z, MapCam.floor_new = fz, nil end
+                else
+                    MapCam.floor_new = nil
+                    if me.Z < fz then fz = me.Z; MapCam.floor_z = fz end   -- a little lower (ramp down): follow
+                end
+            end
+            local gz = fz
+            -- cut height: UP above the ground, but always below the ceiling over you (standing on a box or a
+            -- shelf took the camera into the ceiling - the map showed the ceiling then)
+            local cut = gz + UI.RADAR.UP
+            local ceil = MapCam.ceiling(pawn, me, cut + 50)
+            if ceil then cut = math.max(me.Z + 20, math.min(cut, ceil - 25)) end
+            local z = cut
+            if MapCam.persp then
+                local h = width / 2 * 0.75                     -- height for a 106 deg view to cover the width
+                z = cut + h
+                comp.bOverride_CustomNearClippingPlane = true
+                comp.CustomNearClippingPlane = math.max(10, h)  -- near plane = the cut height
+            else
+                comp.OrthoWidth = width
+            end
+            cap:K2_SetActorLocationAndRotation({ X = me.X, Y = me.Y, Z = z }, { Pitch = -90, Yaw = yawdeg, Roll = 0 }, false, {}, true)
+            if (not MapCam.hide_at or now() > MapCam.hide_at) and not (P.quiet and P.quiet()) then
+                MapCam.hide_at = now() + 60
+                pcall(MapCam.hide_scan, comp)
+            end
+            if MapCam.rts and #MapCam.rts > 1 then
+                MapCam.idx = MapCam.idx % #MapCam.rts + 1
+                comp.TextureTarget = MapCam.rts[MapCam.idx]
+            end
+            -- their glow in the fog off for the capture only (CaptureScene sends the change first; the value is
+            -- back before the game's own view is drawn); each one looked up by path again (could be gone)
+            local off = {}
+            -- (1.7.8: off - only for the old lit Chapter 2 picture; in Chapter 1 changing lights 15 times a second
+            -- made the game lag badly)
+            for _, e in ipairs(MapCam.SCATTER_OFF and MapCam.near_lights(me, width) or {}) do
+                pcall(function()
+                    local c = StaticFindObject(e.path)
+                    if c and c:IsValid() then c:SetVolumetricScatteringIntensity(0); off[#off + 1] = { c, e.v } end
+                end)
+            end
+            comp:CaptureScene()
+            for _, o in ipairs(off) do pcall(function() o[1]:SetVolumetricScatteringIntensity(o[2]) end) end
+            if MapCam.unlit then
+                pcall(MapCam.composite)
+                pcall(MapCam.auto_gain, comp)
+            end
+        end)
+        MapCam.busy = false
+    end
+    -- after the world tick (late queue in main.lua), never from inside the player's tick: in Chapter 2 a capture
+    -- from the tick ran the tick again and again until the Lua stack overflowed
+    if P.late then P.late(go, "map capture") end
+end
+
+-- one map view (small radar or big map): background picture + you + friend dots with labels
+local function map_view(cx, cy, R, n, big, ax, ay)
+    ax, ay = ax or 1, ay or 0                       -- screen anchor the offsets are measured from
+    local v = { cx = cx, cy = cy, R = R, dots = {}, pings = {}, all = {} }
+    local size = R * 2 + (big and 0 or 20)
+    local frame = UI.new("SizeBox")
+    pcall(function() frame:SetWidthOverride(size); frame:SetHeightOverride(size) end)
+    v.imgs = {}
+    if UI.MAP_STACK > 1 then
+        local ov = UI.new("Overlay")
+        for k = 1, UI.MAP_STACK do
+            local img = UI.new("Image")
+            pcall(function() img:SetRenderOpacity(1 / k) end)        -- bottom 1, then 1/2, 1/3, 1/4 = average
+            local sl = ov:AddChildToOverlay(img)
+            pcall(function() sl:SetHorizontalAlignment(0); sl:SetVerticalAlignment(0) end)   -- fill
+            v.imgs[k] = img
+        end
+        v.pic = ov
+    else
+        v.imgs[1] = UI.new("Image")
+        v.pic = v.imgs[1]
+    end
+    pcall(function() v.pic:SetRenderOpacity(0) end)                -- until the camera picture is there
+    pcall(function() frame:SetContent(v.pic) end)
+    v.img = v.imgs[1]
+    v.bg = UI.box(frame, big and { 6, 6, 6, 6 } or { 0, 0, 0, 0 }, big and 0.4 or 0.55)
+    UI.place(v.bg, ax, ay, 0.5, 0.5, cx, cy)
+    v.all[#v.all + 1] = v.bg
+    -- 1.7.8: the map stays north-up (it moves with you but doesn't turn); you are a triangle that turns to
+    -- where you look (render transform angle, pivot = its centre)
+    v.me = UI.text("\u{25B2}", big and 22 or 17, { 1, 1, 1 }, true)
+    pcall(function()                                -- black outline: readable on bright lamps too
+        local o = v.me.Font.OutlineSettings
+        o.OutlineSize = 2
+        local c = o.OutlineColor; c.R, c.G, c.B, c.A = 0, 0, 0, 1
+    end)
+    pcall(function()                                -- a bit longer than wide: the tip shows where you look
+        local sc = v.me.RenderTransform.Scale; sc.X, sc.Y = 0.85, 1.25   -- (applied with the angle below)
+    end)
+    UI.place(v.me, ax, ay, 0.5, 0.5, cx, cy)
+    v.north = UI.text("N", big and 15 or 11, { 0.85, 0.85, 0.9 }, true)
+    UI.place(v.north, ax, ay, 0.5, 0, cx, cy - R + (big and 6 or 2))
+    v.all[#v.all + 1], v.all[#v.all + 2] = v.me, v.north
+    -- 1.7.8: friends are triangles too, in their colour, turned to where they look. A text colour can't be
+    -- changed once the widget is on screen (UE4SS 3.0.1), so every colour has its own triangle per view; two
+    -- friends with the same colour get different ones (view_fill), so one per colour is enough.
+    v.tri = {}
+    for _, cn in ipairs(UI.TRI_COLORS) do
+        local col = (P.TARGET_RGB or {})[cn] or { 1, 0.8, 0.2 }
+        local t = UI.text("\u{25B2}", big and 20 or 15, col, true)
+        pcall(function()
+            local o = t.Font.OutlineSettings
+            o.OutlineSize = 2
+            local c = o.OutlineColor; c.R, c.G, c.B, c.A = 0, 0, 0, 1
+            local sc = t.RenderTransform.Scale; sc.X, sc.Y = 0.85, 1.25
+        end)
+        v.tri[cn] = { w = t, s = UI.place(t, ax, ay, 0.5, 0.5, cx, cy) }
+    end
+    -- 1.7.8: no names on the map; the big map has a legend under it instead: [colour] = name (you first, white)
+    v.max = n
+    if big then
+        for i = 1, n + 1 do
+            local sq = UI.bar({ 1, 1, 1 })
+            pcall(function() sq:SetPadding({ Left = 7, Top = 7, Right = 7, Bottom = 7 }) end)
+            local lb = UI.text("", 15, { 1, 1, 1 }, true)
+            v.dots[i] = { sq = sq, ss = UI.place(sq, ax, ay, 0, 0.5, cx, cy + R + 22),
+                          lb = lb, ls = UI.place(lb, ax, ay, 0, 0.5, cx + 20, cy + R + 22) }
+        end
+    end
+    -- 1.7.8: pings only show on the map: a red "!" (black outline)
+    for i = 1, 3 do
+        local lb = UI.text("!", big and 28 or 22, { 1, 0, 0 }, true)
+        pcall(function()
+            local o = lb.Font.OutlineSettings
+            o.OutlineSize = 2
+            local c = o.OutlineColor; c.R, c.G, c.B, c.A = 0, 0, 0, 1
+        end)
+        local ds = UI.place(lb, ax, ay, 0.5, 0.5, cx, cy)
+        v.pings[i] = { ds = ds, parts = { lb } }
+    end
+    return v
+end
+function UI.radar_build()
+    local C = UI.RADAR
+    local r = {}
+    -- small radar: top right; big map: middle of the screen (canvas anchored top right -> offsets from there)
+    r.small = map_view(C.X - (C.R + 10), C.Y + (C.R + 10), C.R, C.MAX, false)
+    r.marks = {}
+    for i = 0, 3 do
+        local m = UI.bar({ 0.55, 0.55, 0.6 })
+        pcall(function() m:SetPadding({ Left = 2, Top = 2, Right = 2, Bottom = 2 }) end)
+        local a = i * math.pi / 2
+        UI.place(m, 1, 0, 0.5, 0.5, r.small.cx + math.sin(a) * C.R, r.small.cy - math.cos(a) * C.R)
+        r.marks[#r.marks + 1] = m
+    end
+    r.img = r.small.img
+    r.big = nil
+    UI.radar = r
+    Radar.shown, Radar.bigshown = nil, nil
+    UI.radar_show(false)
+    -- the big map too, now: anchors written after the widget is on screen are ignored (it ended up top left)
+    UI.radar_big_build()
+end
+-- the big map (built with the rest, hidden until opened)
+function UI.radar_big_build()
+    local r = UI.radar
+    if not r or r.big then return r and r.big end
+    -- anchored in the middle of the screen (offsets from there)
+    r.big = map_view(0, 0, UI.RADAR.BIG, UI.RADAR.MAX, true, 0.5, 0.5)
+    r.bigimg = r.big.img
+    r.bighint = UI.text(("MAP  -  %s closes"):format((P.KB or {}).bigmap or "M"), 14, { 0.85, 0.85, 0.9 }, true)
+    UI.place(r.bighint, 0.5, 0.5, 0.5, 0, 0, UI.RADAR.BIG + 40)
+    r.big.all[#r.big.all + 1] = r.bighint
+    MapCam.bind(r.big, UI.RADAR.BIG_OPACITY)
+    for _, w in ipairs(r.big.all) do UI.vis(w, false) end
+    for _, d in ipairs(r.big.dots) do UI.vis(d.lb, false); UI.vis(d.sq, false) end
+    for _, t in pairs(r.big.tri) do UI.vis(t.w, false) end
+    for _, d in ipairs(r.big.pings) do for _, w in ipairs(d.parts) do UI.vis(w, false) end end
+    return r.big
+end
+local function view_show(v, on)
+    if not v then return end
+    for _, w in ipairs(v.all) do UI.vis(w, on) end
+    for _, d in ipairs(v.dots) do UI.vis(d.lb, false); UI.vis(d.sq, false); d.vis = false end
+    for _, t in pairs(v.tri) do UI.vis(t.w, false); t.vis = false end
+    for _, d in ipairs(v.pings) do for _, w in ipairs(d.parts) do UI.vis(w, false) end; d.vis = false end
+end
+function UI.radar_show(on)
+    local r = UI.radar
+    if not r or Radar.shown == on then return end
+    Radar.shown = on
+    view_show(r.small, on)
+    for _, m in ipairs(r.marks) do UI.vis(m, on) end
+end
+-- friends / pings into one view; range = world units from the centre to the edge
+local function view_fill(v, me, cyw, syw, range, edge_ok)
+    local scale = v.R / range
+    local function put(slot, wx, wy)
+        local dx, dy = wx - me.X, wy - me.Y
+        local fwd = dx * cyw + dy * syw              -- map up (north = world +X since 1.7.8)
+        local right = -dx * syw + dy * cyw
+        local px, py = right * scale, -fwd * scale
+        local m = math.max(math.abs(px), math.abs(py))
+        local edge = m > v.R
+        if edge then px, py = px / m * v.R, py / m * v.R end
+        pcall(function() slot:SetPosition({ X = v.cx + px, Y = v.cy + py }) end)
+        return px, py, edge, math.sqrt(dx * dx + dy * dy)
+    end
+    -- friends in id order, so the colour swap for doubles is the same every time
+    local ids = {}
+    for id, pl in pairs(Net.players) do
+        local st = pl.ps
+        if id < 900 and st and st.x and st.map == Game.map then ids[#ids + 1] = id end
+    end
+    table.sort(ids)
+    local i, used, legend = 0, {}, {}
+    for _, id in ipairs(ids) do
+        if i >= v.max then break end
+        local pl = Net.players[id]
+        local st = pl.ps
+        local cn = st.color
+        if not v.tri[cn] or used[cn] then           -- unknown colour or already on the map: first free one
+            cn = nil
+            for _, c in ipairs(UI.TRI_COLORS) do if not used[c] then cn = c; break end end
+        end
+        if cn then
+            used[cn] = true
+            i = i + 1
+            local t = v.tri[cn]
+            local _, _, edge = put(t.s, st.x, st.y)
+            local ang = math.floor((tonumber(st.yaw) or 0) + 0.5) % 360
+            if t.ang ~= ang then t.ang = ang; pcall(function() t.w:SetRenderTransformAngle(ang) end) end
+            local op = edge and 0.55 or 1
+            if t.op ~= op then t.op = op; pcall(function() t.w:SetRenderOpacity(op) end) end
+            if not t.vis then t.vis = true; UI.vis(t.w, true) end
+            legend[#legend + 1] = { cn = cn, name = tostring(pl.name or "?"):sub(1, 14) }
+        end
+    end
+    for cn, t in pairs(v.tri) do
+        if t.vis and not used[cn] then t.vis = false; UI.vis(t.w, false) end
+    end
+    if #v.dots > 0 then                             -- big map legend: you, then the friends
+        table.insert(legend, 1, { cn = "you", name = "You" })
+        local W = 200
+        local x0 = v.cx - (#legend * W) / 2 + 20
+        for j, d in ipairs(v.dots) do
+            local e = legend[j]
+            if e then
+                local key = e.cn .. "|" .. e.name .. "|" .. #legend
+                if d.key ~= key then
+                    d.key = key
+                    local col = e.cn == "you" and { 1, 1, 1 } or ((P.TARGET_RGB or {})[e.cn] or { 1, 0.8, 0.2 })
+                    pcall(function() d.sq:SetBrushColor(lin(col, 1)) end)
+                    pcall(function() d.lb:SetText(FText("= " .. e.name)) end)
+                    local x = x0 + (j - 1) * W
+                    pcall(function() d.ss:SetPosition({ X = x, Y = v.cy + v.R + 22 }); d.ls:SetPosition({ X = x + 20, Y = v.cy + v.R + 22 }) end)
+                end
+                if not d.vis then d.vis = true; UI.vis(d.sq, true); UI.vis(d.lb, true) end
+            elseif d.vis then
+                d.vis = false; d.key = nil; UI.vis(d.sq, false); UI.vis(d.lb, false)
+            end
+        end
+    end
+    local k = 0
+    for _, pg in ipairs((P.PingList and P.PingList()) or {}) do
+        if k < #v.pings and pg.x then
+            k = k + 1
+            local d = v.pings[k]
+            put(d.ds, pg.x, pg.y)
+            if not d.vis then d.vis = true; for _, w in ipairs(d.parts) do UI.vis(w, true) end end
+        end
+    end
+    for j = k + 1, #v.pings do
+        local d = v.pings[j]
+        if d.vis then d.vis = false; for _, w in ipairs(d.parts) do UI.vis(w, false) end end
+    end
+end
+function UI.radar_tick(t)
+    if Radar.req then
+        Radar.req = false
+        Radar.on = not Radar.on
+        local kb = P.KB or {}
+        popup(Radar.on and ("Minimap on (%s hides it, %s = big map)"):format(kb.minimap or "N", kb.bigmap or "M")
+            or ("Minimap off (%s shows it)"):format(kb.minimap or "N"), "me")
+    end
+    if Radar.bigreq then
+        Radar.bigreq = false
+        Radar.big = not Radar.big
+    end
+    local r = UI.radar
+    if not r then return end
+    local pawn_ok = valid(Game.pawn)
+    -- big map (M): works even with the small radar off
+    local bigon = Radar.big and pawn_ok
+    if bigon and not r.big then UI.radar_big_build() end
+    if r.big and Radar.bigshown ~= bigon then Radar.bigshown = bigon; view_show(r.big, bigon) end
+    local smallon = Radar.on and pawn_ok and not bigon
+    UI.radar_show(smallon)
+    if not (smallon or bigon) then return end
+    if t - (Radar.at or -1) < UI.RADAR.HZ then return end
+    Radar.at = t
+    local C = UI.RADAR
+    local me = try(function() return Game.pawn:K2_GetActorLocation() end)
+    local rot = try(function() return Game.pc:GetControlRotation() end)
+    if not (me and rot) then return end
+    -- 1.7.8: north-up map (yaw 0 for the picture and the dots); only your triangle turns
+    -- (screen right = world +Y, so the world yaw is the clockwise screen angle)
+    -- 1.7.8: big map: zoom out (smoothly) until every friend in this level is on it, up to MAX_RANGE
+    local want = bigon and C.BIG_RANGE or C.RANGE
+    for id, pl in pairs(bigon and Net.players or {}) do   -- (only the big map zooms out)
+        local st = pl.ps
+        if id < 900 and st and st.x and st.map == Game.map then
+            local d = math.max(math.abs(st.x - me.X), math.abs(st.y - me.Y)) * 1.15
+            if d > want then want = d end
+        end
+    end
+    want = math.min(want, C.MAX_RANGE)
+    local key = bigon and "zbig" or "zsmall"
+    local cur = Radar[key] or want
+    cur = cur + (want - cur) * math.min(1, 6 * C.HZ)        -- ~ 0.2 s to settle
+    if math.abs(cur - want) < 20 then cur = want end
+    Radar[key] = cur
+    local range = cur
+    local v = bigon and r.big or r.small
+    view_fill(v, me, 1, 0, range)
+    local ang = math.floor((rot.Yaw or 0) + 0.5) % 360
+    if v.ang ~= ang then v.ang = ang; pcall(function() v.me:SetRenderTransformAngle(ang) end) end
+    -- 1.7.8: only a real level load stops the picture; the short quiet times when areas stream in / out
+    -- (1.5-4 s, often in Chapter 1's corridors) froze the map although a capture touches no level objects
+    if t - (Radar.cap_at or -1) >= C.CAP_HZ and not (P.Quiet and P.Quiet.load) then
+        Radar.cap_at = t
+        MapCam.shoot(me, 0, range * 2)
+    end
+end
+P.minimap_toggle = function() Radar.req = true end
+P.bigmap_toggle = function() Radar.bigreq = true end
+
 popups_tick = function()
     if UI.state == "off" then return popups_tick_fallback() end
     local t = now()
@@ -446,8 +1065,11 @@ popups_tick = function()
         UI.chat.want = false
         UI.chat_set_open(not UI.chat.open)
     end
-    if #UI.feed == 0 and not UI.chat.open and not (UI.stat_until and UI.stat_until > 0) and not UI.dirty then return end
+    if #UI.feed == 0 and not UI.chat.open and not (UI.stat_until and UI.stat_until > 0) and not UI.dirty
+        and not Radar.on and not Radar.shown and not Radar.big and not Radar.bigshown and not Radar.req
+        and not Radar.bigreq then return end
     if not UI.ensure() then return end
+    do local okr, er = pcall(UI.radar_tick, t); if not okr and not Radar.err then Radar.err = true; log("minimap: %s", tostring(er)) end end
     UI.feed_tick(t)
     UI.chat_tick()
     if UI.stat_until and UI.stat_until > 0 and t > UI.stat_until then UI.stat_until = 0; UI.vis(UI.stat, false) end
@@ -497,6 +1119,49 @@ do
         end)
     end)
     if not ok then log("cutscene hook: %s", tostring(err)) end
+end
+-- 1.7.8: pause menu. A paused game sends nothing, so friends got "no connection" - tell them first ("pause 1",
+-- sent right away: our tick stops with the pause), and close the big map (it stayed over the pause menu).
+-- Two ways in: Blueprint menus that pause through GameplayStatics.SetGamePaused (native hook, Chapter 2), and a
+-- check every 0.3 s on the game thread (Chapter 1's menu pauses another way; UE4SS's game-thread queue still
+-- runs while the game is paused).
+local function pause_changed(on)
+    if on and (Radar.big or Radar.bigshown) then
+        Radar.big, Radar.bigreq = false, false
+        local r = UI.radar
+        if r and r.big then pcall(view_show, r.big, false) end
+        Radar.bigshown = false
+    end
+    if Coop.active() and P.paused_sent ~= on then
+        P.paused_sent = on
+        Coop.send_event("pause", on and "1" or "0")
+        if P.net_now then pcall(P.net_now) end
+    end
+end
+do
+    local fn = "/Script/Engine.GameplayStatics:SetGamePaused"
+    local fo = try(StaticFindObject, fn)
+    local flags = valid(fo) and try(function() return fo:GetFunctionFlags() end)
+    if flags and flags ~= 0 then
+        local ok, err = pcall(RegisterHook, fn, function(self, world, paused)
+            pause_changed(try(function() return paused:get() end) == true)
+        end)
+        if not ok then log("pause hook: %s", tostring(err)) end
+    end
+    if LoopAsync and ExecuteInGameThread then
+        local gs
+        LoopAsync(300, function()
+            if not Game.pawn then return false end     -- menus / loading: nothing to watch
+            ExecuteInGameThread(function()
+                gs = gs or StaticFindObject("/Script/Engine.Default__GameplayStatics")
+                local world = UEHelpers.GetWorld()
+                if not valid(gs) or not valid(world) then return end
+                local on = try(function() return gs:IsGamePaused(world) end)
+                if on ~= nil and on ~= (P.paused_sent or false) then pause_changed(on == true) end
+            end)
+            return false
+        end)
+    end
 end
 Handlers.event.cutscene = function(from)
     -- 1.7.7: not while a sequence plays here too (it then read like a subtitle over our own cutscene)
@@ -1518,8 +2183,12 @@ local function mg_hook(from_census)
                         local fo = try(StaticFindObject, key)
                         local flags = valid(fo) and try(function() return fo:GetFunctionFlags() end)
                         local ok = false
-                        if flags and flags ~= 0 then ok = pcall(RegisterHook, key, w[2]) end
-                        if ok then MG.ok[key] = true else all = false end
+                        if flags and flags ~= 0 then
+                            ok = pcall(RegisterHook, key, w[2])
+                            -- a RegisterHook that failed is never repeated (each failure leaks UE4SS stack)
+                            if not ok then MG.ok[key] = "failed"; log("minigame hook %s failed - not retried", w[1]) end
+                        end
+                        if ok then MG.ok[key] = true elseif MG.ok[key] ~= "failed" then all = false end
                     end
                 end
                 MG.fails = MG.fails or {}
