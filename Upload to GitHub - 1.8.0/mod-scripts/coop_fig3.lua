@@ -150,6 +150,8 @@ local function add(p, name, a)
     p.paths[i] = fullpath(a)
     p.f3.idx[name] = i
 end
+-- last position / rotation set on each figure part (weak keys: a freed part's wrapper goes away with it)
+local PlacedAt = setmetatable({}, { __mode = "k" })
 local function get(p, name)
     local i = p.f3.idx[name]
     local a = i and p.parts[i]
@@ -358,8 +360,17 @@ function F.update(p, st, c, dt, crouch, dead, swing, bob, amount)
         if dead then x, z = z, -x end
         return x * cy - y * sy, x * sy + y * cy, z
     end
+    -- 1.8.0: a part that didn't move isn't set again. Every set passes UE4SS a new out-table (the sweep hit), and
+    -- 36 parts x every frame made UE4SS 3.0.1 fail now and then with "Ref was not table" (can't be caught; seen
+    -- twice in a player's Chapter 3 log). A friend standing still now costs no engine calls at all.
     local function place(a, wx, wy, wz, r)
+        local l = PlacedAt[a]
+        local pt, yw, rl = r.Pitch or 0, r.Yaw or 0, r.Roll or 0
+        if l and math.abs(l[1] - wx) < 0.05 and math.abs(l[2] - wy) < 0.05 and math.abs(l[3] - wz) < 0.05
+            and math.abs(l[4] - pt) < 0.05 and math.abs(l[5] - yw) < 0.05 and math.abs(l[6] - rl) < 0.05 then return end
         a:K2_SetActorLocationAndRotation({ X = wx, Y = wy, Z = wz }, r, false, {}, true)
+        if l then l[1], l[2], l[3], l[4], l[5], l[6] = wx, wy, wz, pt, yw, rl
+        else PlacedAt[a] = { wx, wy, wz, pt, yw, rl } end
     end
     -- a cylinder from figure point a to b (any direction)
     local function seg(name, ax, ay, az, bx, by, bz, thick_x, thick_y)

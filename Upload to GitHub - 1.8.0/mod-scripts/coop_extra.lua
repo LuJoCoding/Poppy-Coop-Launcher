@@ -494,6 +494,7 @@ function MapCam.drop()
     MapCam.cap, MapCam.comp, MapCam.rt, MapCam.world, MapCam.rts = nil, nil, nil, nil, nil
     MapCam.hidden, MapCam.blend, MapCam.hide_at, MapCam.fogs = {}, {}, nil, {}
     MapCam.vlights, MapCam.vnear, MapCam.vnear_at = {}, {}, nil
+    MapCam.ae_want = true                           -- new world: measure the brightness again
     if MapCam.m3 then MapCam.m3.drop() end         -- Chapter 3 floor plan: its render targets / holders too
 end
 -- 1.8.0: Chapter 3 has no camera picture (captures crash it): an explored floor plan from traces instead
@@ -506,36 +507,36 @@ end
 -- * meshes with a translucent / additive material: the levels' fog and colour boxes ("FogDense", "FOGCAVE",
 --   "ColorFade_HoleFade" ...) - huge boxes around rooms that came out as white / blue plates over the map
 -- * lamps: small actors that own a light (their glowing lamp mesh was a bright spot; the light itself stays)
--- One pass over the level (~1 ms per 50 actors), when the camera starts and every 30 s while a map is open.
+-- One pass over the level (~1 ms per 50 actors), when the camera starts, after areas streamed in and every 5 min.
 -- (A material that isn't valid must not be touched: calling into it hung the game.)
 MapCam.hidden, MapCam.blend, MapCam.fogs, MapCam.vlights, MapCam.vnear = {}, {}, {}, {}, {}
--- 1.7.8: Chapter 2 auto brightness (like the eye adaptation in the game): once a second 16 pixels of the
--- picture are read (~1-2 ms) and the colour gain moves towards a mid brightness of the lit parts (black = outside
--- the level, not counted). One fixed gain was too dark in dark rooms and too glaring in the Game Station.
-MapCam.AE = { TARGET = 55, MIN = 1.2, MAX = 5, EVERY = 1 }
+-- 1.7.8: Chapter 2 auto brightness (like the eye adaptation in the game): 16 pixels of the picture are read and
+-- the colour gain moves towards a mid brightness of the lit parts (black = outside the level, not counted). One
+-- fixed gain was too dark in dark rooms and too glaring in the Game Station.
+-- 1.7.10: reading a pixel makes the game wait for the graphics card (~20 ms each time, measured in Chapter 2).
+-- 1.7.9 read one pixel with every map picture (15 per second): ~4 ms per frame on average and lag spikes on slower
+-- PCs (Discord #bugs "ch2 random lag spikes"). Now it measures only when MapCam.ae_want is set: when the camera
+-- starts (new world), after areas streamed in and when the big map opens - one read batch, one short wait.
+MapCam.AE = { TARGET = 55, MIN = 1.2, MAX = 5 }
+MapCam.ae_want = true
 function MapCam.auto_gain(comp)
-    -- 1.7.9: ONE pixel per call, spread over the second (16 reads in a row stalled the GPU: a hitch every second)
-    local A, t = MapCam.AE, now()
-    if MapCam.ae_at and t - MapCam.ae_at < A.EVERY / 16 then return end
-    MapCam.ae_at = t
+    if not MapCam.ae_want then return end
+    MapCam.ae_want = false
+    local A = MapCam.AE
     local krl = MapCam.krl or StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary")
     MapCam.krl = krl
     local w, rt = UEHelpers.GetWorld(), MapCam.rt
     local size = UI.MAP_RT_CH2
-    local k = MapCam.ae_k or 0
-    local i, j = k % 4 + 1, math.floor(k / 4) + 1
-    local px = krl:ReadRenderTargetPixel(w, rt, math.floor(size * (i - 0.5) / 4), math.floor(size * (j - 0.5) / 4))
-    local v = ((px.R or 0) + (px.G or 0) + (px.B or 0)) / 3
-    if v > 6 then MapCam.ae_sum, MapCam.ae_n = (MapCam.ae_sum or 0) + v, (MapCam.ae_n or 0) + 1 end
-    MapCam.ae_k = (k + 1) % 16
-    if MapCam.ae_k ~= 0 then return end
-    local sum, n = MapCam.ae_sum or 0, MapCam.ae_n or 0
-    MapCam.ae_sum, MapCam.ae_n = 0, 0
+    local sum, n = 0, 0
+    for k = 0, 15 do                                -- (the first read waits for the GPU, the others don't)
+        local i, j = k % 4 + 1, math.floor(k / 4) + 1
+        local px = krl:ReadRenderTargetPixel(w, rt, math.floor(size * (i - 0.5) / 4), math.floor(size * (j - 0.5) / 4))
+        local v = ((px.R or 0) + (px.G or 0) + (px.B or 0)) / 3
+        if v > 6 then sum, n = sum + v, n + 1 end
+    end
     if n < 3 then return end
-    local avg = sum / n
     local g = MapCam.tint or 3
-    local want = math.max(A.MIN, math.min(A.MAX, g * (A.TARGET / math.max(avg, 4)) ^ 0.6))
-    MapCam.tint = g + (want - g) * 0.5              -- half way each second: no visible jumps
+    MapCam.tint = math.max(A.MIN, math.min(A.MAX, g * (A.TARGET / math.max(sum / n, 4)) ^ 0.6))
 end
 -- Chapter 2: raw base colour picture -> opaque shown picture (cleared black, raw added on top, brightened)
 function MapCam.composite()
@@ -821,8 +822,13 @@ function MapCam.shoot(me, yawdeg, width)
                 comp.OrthoWidth = width
             end
             cap:K2_SetActorLocationAndRotation({ X = me.X, Y = me.Y, Z = z }, { Pitch = -90, Yaw = yawdeg, Roll = 0 }, false, {}, true)
-            if (not MapCam.hide_at or now() > MapCam.hide_at) and not (P.quiet and P.quiet()) then
-                MapCam.hide_at = now() + 60
+            -- 1.7.10: the scan (~40 ms) ran every 60 s - a hitch a minute. Now: camera start, after areas streamed in
+            -- (the quiet time ends; new fog boxes / lamps) and every 5 minutes. The brightness is measured then too.
+            local quiet = P.quiet and P.quiet() or false
+            if MapCam.was_quiet and not quiet then MapCam.hide_at, MapCam.ae_want = nil, true end
+            MapCam.was_quiet = quiet
+            if (not MapCam.hide_at or now() > MapCam.hide_at) and not quiet then
+                MapCam.hide_at = now() + 300
                 pcall(MapCam.hide_scan, comp)
             end
             if MapCam.rts and #MapCam.rts > 1 then
@@ -1103,7 +1109,10 @@ function UI.radar_tick(t)
     -- big map (M): works even with the small radar off
     local bigon = Radar.big and pawn_ok
     if bigon and not r.big then UI.radar_big_build() end
-    if r.big and Radar.bigshown ~= bigon then Radar.bigshown = bigon; view_show(r.big, bigon) end
+    if r.big and Radar.bigshown ~= bigon then
+        Radar.bigshown = bigon; view_show(r.big, bigon)
+        if bigon then MapCam.ae_want = true end      -- (one brightness measurement when the big map opens)
+    end
     local smallon = Radar.on and pawn_ok and not bigon
     UI.radar_show(smallon)
     if not (smallon or bigon) then return end

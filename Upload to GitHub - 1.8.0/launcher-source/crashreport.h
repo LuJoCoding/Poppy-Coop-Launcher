@@ -141,11 +141,24 @@ static bool post_report(const std::vector<std::pair<std::string, std::string>>& 
 // launcher saved that session's log as UE4SS_previous.log before the new start).
 // Some reports came without a log: the file can still be locked right after a crash (crash reporter, the game
 // still closing) -> a few tries. If it still can't be read, `why` says why (sent instead of the log).
-static std::string crashed_session_log(const std::wstring& ue4ss_dir, ULONGLONG crash_time, std::string& why) {
+// 1.8.0: session_start = when the crashed game started (crash time - SecondsSinceStart, 0 = unknown). A log last
+// written before that is from an OLDER session (a player's report from 29.11. came with a log from 26.11. that
+// didn't even have the mod in it) - it is not sent, `why` says so.
+static std::string crashed_session_log(const std::wstring& ue4ss_dir, ULONGLONG crash_time, ULONGLONG session_start,
+                                       std::string& why) {
     std::wstring cur = ue4ss_dir + L"UE4SS.log", prev = ue4ss_dir + L"UE4SS_previous.log";
     ULONGLONG cur_t = file_time(cur);
     bool restarted = cur_t > crash_time + 120 * FT_SECOND;
     const std::wstring& path = restarted ? prev : cur;
+    ULONGLONG log_t = file_time(path);
+    if (session_start && log_t && log_t + 60 * FT_SECOND < session_start) {
+        long long days_h = (long long)((session_start - log_t) / FT_SECOND / 3600);
+        why = "UE4SS log not sent: " + std::string(restarted ? "UE4SS_previous.log" : "UE4SS.log") +
+              " is from an older game session (last written " + std::to_string(days_h) +
+              " h before the crashed game started) - the crashed session wrote no log there\nfolder: " +
+              hide_user_names(utf8(ue4ss_dir)) + "\n";
+        return "";
+    }
     std::string log;
     DWORD e = 0;
     for (int i = 0; i < 6; i++) {
@@ -176,12 +189,33 @@ static bool send_crash_report(const Chapter& ch, const CrashInfo& ci, const std:
     read_file(ci.dir + L"CrashContext.runtime-xml", xml);
     xml = hide_user_names(xml);
     std::string why;
-    std::string log = crashed_session_log(bin_dir(ch) + L"\\ue4ss\\", ci.time, why);
+    ULONGLONG session_start = 0;
+    {
+        size_t a = xml.find("<SecondsSinceStart>");
+        if (a != std::string::npos) {
+            long long sec = atoll(xml.c_str() + a + 19);
+            if (sec > 0 && (ULONGLONG)sec * FT_SECOND < ci.time) session_start = ci.time - (ULONGLONG)sec * FT_SECOND;
+        }
+    }
+    std::string log = crashed_session_log(bin_dir(ch) + L"\\ue4ss\\", ci.time, session_start, why);
+    // 1.8.0: the mod version of the CRASHED session (its log says "[PoppyCoop] v1.7.9 loaded"), not the one
+    // installed now - a crash from before an update was reported with the new version
+    std::string ver = utf8(mod_version);
+    {
+        size_t a = log.find("[PoppyCoop] v");
+        if (a != std::string::npos) {
+            size_t b = a + 13, e = b;
+            while (e < log.size() && e - b < 12 && (isdigit((unsigned char)log[e]) || log[e] == '.')) e++;
+            if (e > b && log.compare(e, 7, " loaded") == 0) ver = log.substr(b, e - b);
+        } else if (!log.empty() || !why.empty()) {
+            ver += " (installed now; version at the crash unknown)";
+        }
+    }
     if (xml.empty() && log.empty()) { err = "crash report is empty"; return false; }
     if (log.empty()) log = why;          // the reason instead of the log (shows up as the log file in Discord)
     std::string summary = xml.empty() ? std::string("(no crash context)") : crash_summary(xml);
     std::vector<std::pair<std::string, std::string>> fields = {
-        { "version", utf8(mod_version) }, { "chapter", std::to_string(ch.num) },
+        { "version", ver }, { "chapter", std::to_string(ch.num) },
         { "os", hide_user_names(utf8(os)) }, { "summary", summary } };
     std::vector<std::pair<std::string, std::string>> files;
     if (!log.empty()) files.push_back({ "log", log });

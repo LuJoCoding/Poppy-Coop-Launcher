@@ -36,9 +36,9 @@
 --   I  items                   pawn.InventoryComponent.Items (DisplayName x Quantity) -> upgrade event / AddToInventory
 --                                (+ "I 1 Grabpack2Upgrade" when the tag Items.Grabpack2 appears -> "Activate Grabpack 2")
 --   X  picked-up world item     the Item actor next to the player when the item came in -> K2_DestroyActor on the friends
---   C  checkpoint               GetCheckpointID() "seq,id": the newest checkpoint reached in that map -> SetCheckpointID(id)
---                                only when that does not set us back (round 5, apply_cp: its trigger near us, or
---                                ours came from the load and theirs is nearer to us than ours)
+--   C  checkpoint               GetCheckpointID() "seq,id": the furthest checkpoint reached in that map -> SetCheckpointID(id)
+--                                when it is further in the story than ours (1.7.10: cp_rank - the ids count up through
+--                                the chapter, only the Final's id 2 is out of line)
 --                                keyed by MAP (world name) + id: GPZ/Final triggers have LevelToLoad 0 and Final's id 2
 --                                is Intro's id 2 too - "C MP_FinalEncounter_Main" and "C MP_IntroTunnels_Main" are apart
 -- Network: event "c3", entries "<K> <value> <id>" joined by ";" ("!" in front of the payload = late-join catch-up).
@@ -866,27 +866,21 @@ local function read_tags(gs, tnow)
     TagSeen = cur
 end
 
--- checkpoints: the ids are not in story order (Dome: 5, 6, 12, 18, 29, 36, 37), so "higher wins" was wrong.
--- Ledger "C <map>" = "seq,id": whoever reaches a checkpoint they haven't been at sends seq + 1, and the newest one
--- wins. A friend's checkpoint is only taken if we have never been there in this session (that is behind us).
--- Round 3 (REVIEW2 M2, TEST2 D):
---  * only LIVE news moves our checkpoint (CpLive): a late joiner's catch-up (the friend's 12) never sets back the
---    checkpoint they loaded (36); the session's very first read (the save we started from) is never overridden
---    and not sent either (recorded with seq 0, so any real news wins)
+-- checkpoints. 1.7.10: the ids DO count up with the story through the whole chapter (walkthrough of all 11 areas:
+-- Intro 1-4, Dome 5 6, GPZ 7-10, Dome 12, Dream1 13, HSH 14-17, Dome 18, School 19 20, Bridge 21 22, Playhouse
+-- 23-28, Dome 29, Office 30-35, Dome 36 37, GPZ 40); the Dome only has scattered ids because you come back to it
+-- again and again. The one exception: the Final's trigger has id 2 (Intro's 2 too) - it ranks last (cp_rank).
+-- Rounds 3-5 read "Dome: 5, 6, 12, 18 ..." as "not in story order" and took a friend's checkpoint only when it was
+-- near us - so a friend AHEAD of us often wasn't taken ("ours (7) is nearer", Discord #bugs: saves not shared).
+-- Ledger "C <map>" = "seq,id" of the furthest checkpoint anyone reached in that map. A friend's checkpoint is
+-- taken when it ranks higher than ours (never sets anyone back), or when ours has no trigger in this map at all
+-- (we came by a transition / F6: dying would reload another area).
 --  * only an id whose CheckpointTrigger is in the current map counts: after an area change GetCheckpointID()
 --    still says the previous area's id for a while ("C MP_Dome_Main=1,1" made the friends retry forever)
--- Round 5 (REVIEW3 M5): "seq newer" does not mean "further in the story" - a friend BEHIND us reaching an earlier
--- checkpoint (one we passed in an earlier session, so it isn't in Visited) set us back. A friend's checkpoint is
--- now taken only when respawning there can't set us back (cp_take):
---   * its trigger is within CP_NEAR of where we are now (we are at the same place: always fine), or
---   * our current checkpoint was NOT reached live in this session (it came from the save / a load / a friend)
---     and their trigger is nearer to us than ours (respawning there puts us closer to where we are).
---   Otherwise ours stays (logged "not taken"); main.lua's respawn_at_friend still brings us to the friend.
+--  * the session's very first read (the save we started from) is recorded with seq 0 and not sent
 local CP = { map = nil, id = nil }
-local CP_NEAR = 2500  -- uu
 local CpLive = {}     -- "C <map>" -> true when the ledger value came live (or from us)
 local Visited = {}    -- map -> checkpoint id -> true (reached or taken, this session)
-local LiveCp = {}     -- map -> checkpoint id -> true: reached by playing (it changed while we were in that world)
 local function visited(map) Visited[map] = Visited[map] or {}; return Visited[map] end
 local function cp_obj(id)
     for _, o in pairs(Objs) do
@@ -899,25 +893,27 @@ local function cp_here(id)
     if Counts.CheckpointTrigger == nil then return nil end
     return cp_obj(id) ~= nil
 end
--- may the friend's checkpoint id replace ours (cur)? true / false + why / nil = can't tell yet (no pawn)
+-- story position of a checkpoint id (higher = further); the Final's id 2 is the chapter's last checkpoint
+local function cp_rank(map, id)
+    if not id then return -1 end
+    if id == 2 and map == "MP_FinalEncounter_Main" then return 1000 end
+    return id
+end
+-- the checkpoint ids of each area (walkthrough 2026-11-28/29) - "is ours in this area?" must not depend on its
+-- trigger being streamed in right now (an unloaded part of the area would look like another area)
+local CP_IDS = { MP_IntroTunnels_Main = "1 2 3 4", MP_Dome_Main = "5 6 12 18 29 36 37", MP_GasProductionZone_Main = "7 8 9 10 40",
+    MP_DreamOne_Main = "13", MP_HomeSweetHome_Main = "14 15 16 17", MP_School_Main = "19 20", MP_Bridge_Main = "21 22",
+    MP_Playhouse_Main = "23 24 25 26 27 28", MP_CounselorsOffice_Main = "30 31 32 33 34 35", MP_FinalEncounter_Main = "2" }
+local function cp_in_map(map, id)
+    local ids = CP_IDS[map]
+    if not ids then return cp_obj(id) ~= nil end  -- (an area we don't know: its triggers that are loaded now)
+    return (" " .. ids .. " "):find(" " .. tostring(id) .. " ", 1, true) ~= nil
+end
+-- may the friend's checkpoint id replace ours (cur)? true / false + why
 local function cp_take(map, cur, id)
-    local pawn = Game.pawn
-    local me = valid(pawn) and loc_of(pawn)
-    if not me then return nil end
-    local ft = cp_obj(id)
-    local fd = ft and ft.loc and dist(me, ft.loc)
-    if not fd then return false, "its trigger has no position" end
-    if fd <= CP_NEAR then return true end
-    if (LiveCp[map] or {})[cur] then
-        return false, ("ours (%d) was reached in play, theirs is %d uu away"):format(cur, math.floor(fd))
-    end
-    local ot = cp_obj(cur)
-    -- (final test 2026-11-29) ours has no trigger in this map (we came here by a transition / F6 and never reached
-    -- one): dying would reload ANOTHER area (seen: GPZ -> back to the Intro) - the friend's is always better
-    if not ot then return true end
-    local od = ot and ot.loc and dist(me, ot.loc)
-    if od and fd < od then return true end
-    return false, ("ours (%d) is nearer to us than theirs (%d uu)"):format(cur, math.floor(fd))
+    if not cp_in_map(map, cur) then return true end   -- ours belongs to another area: theirs is always better
+    if cp_rank(map, id) > cp_rank(map, cur) then return true end
+    return false, ("ours (%d) is as far or further in the story"):format(cur)
 end
 local function apply_cp(map, id, from)
     if not opt("share_checkpoints") or not id or map ~= Game.map then return true end   -- (taken when we get to that map)
@@ -927,13 +923,9 @@ local function apply_cp(map, id, from)
     local cur = tonumber(try(function() return gs:GetCheckpointID() end))   -- APlaytimeGameState::GetCheckpointID() -> uint8
     if not cur then return false end
     if cur == id then visited(map)[id] = true; return true end
-    -- catch-up only never moves our checkpoint - unless ours has no trigger in this map at all (a late joiner who
-    -- came here by F6 / a transition still has the previous area's checkpoint: dying would reload that area)
-    if not CpLive["C " .. map] and cp_here(cur) then return true end
     -- its trigger isn't streamed in (yet): respawning there could fail - tried again each read (no engine call)
     if not cp_here(id) then return false end
     local ok, why = cp_take(map, cur, id)
-    if ok == nil then return false end
     if not ok then
         log("ch3: friend's checkpoint %d in %s not taken: %s", id, map, why)
         return true
@@ -981,22 +973,24 @@ local function read_cp(gs)
             -- its trigger not streamed in yet: still ours, never sent as news later
             V[id] = true
             if here and Ledger[key] == nil then remember(key, "0," .. id) end
+            -- (1.7.10) a friend is further in this map already (late join / catch-up): take theirs
+            if lid and here and cp_rank(map, lid) > cp_rank(map, id) and not V[lid] then
+                if not apply_cp(map, lid) then Pending[#Pending + 1] = key end
+            end
             return
         end
-        if lid and lid ~= id and not V[lid] and CpLive[key] then
+        if lid and lid ~= id and not V[lid] and (cp_rank(map, lid) > cp_rank(map, id) or not here) then
             if not apply_cp(map, lid) then Pending[#Pending + 1] = key end
-        elseif new and id ~= lid then send_cp(key, seq, id) end
+        elseif new and id ~= lid and cp_rank(map, id) > cp_rank(map, lid) then send_cp(key, seq, id) end
         return
     end
     -- a changed id counts once its trigger is in this map (re-checked every read until then; a stale id
     -- from the previous area never is)
     if id ~= CP.id and cp_here(id) then
         CP.id = id
-        LiveCp[map] = LiveCp[map] or {}
-        LiveCp[map][id] = true                    -- reached by playing (not from a load / a friend)
         if not V[id] then
             V[id] = true
-            if id ~= lid then send_cp(key, seq, id) end
+            if id ~= lid and cp_rank(map, id) > cp_rank(map, lid) then send_cp(key, seq, id) end   -- only news that is further
         end
     end
 end
@@ -1708,8 +1702,8 @@ log("ch3 round 4: dome=%s generators=%s dome_live=%s dome_save=%s doors_ext=%s d
     tostring(opt("sync_dome_state")), tostring(opt("sync_generators", false)), tostring(opt("sync_dome_live", false)),
     tostring(opt("sync_dome_save", false)), tostring(opt("sync_doors_ext")), tostring(opt("sync_doors_exp", false)),
     tostring(opt("sync_levelscript_exp", false)), tostring(opt("sync_rides")), tostring(opt("sync_rides_exp", false)))
-log("ch3 round 5: story state on arrival only (%d s), generators sync=%s (logged always), lockdown guard on, checkpoints near %d uu",
-    ARRIVE, tostring(opt("sync_generators", false)), CP_NEAR)
+log("ch3 round 5: story state on arrival only (%d s), generators sync=%s (logged always), lockdown guard on, checkpoints by story order",
+    ARRIVE, tostring(opt("sync_generators", false)))
 
 -- MONSTERS / CHASES - design note (not implemented; WALK.md "Monsters / chases"):
 -- There is no second real pawn: friends are puppet actors, and the AI (BP_CatNap_Chase_C + behavior tree in GPZ,
