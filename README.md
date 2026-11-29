@@ -9,8 +9,8 @@ It's free to play, with no account needed. You just need the launcher.
 
 ## Download
 
-Download the latest **[`PoppyCoop_Launcher_1.7.8.zip`](Upload%20to%20GitHub%20-%201.7.8/PoppyCoop_Launcher_1.7.8.zip)**
-(folder `Upload to GitHub - 1.7.8`, or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
+Download the latest **[`PoppyCoop_Launcher_1.7.9.zip`](Upload%20to%20GitHub%20-%201.7.9/PoppyCoop_Launcher_1.7.9.zip)**
+(folder `Upload to GitHub - 1.7.9`, or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
 
 Windows may show "Windows protected your PC" because the launcher isn't signed:
 click **More info → Run anyway**. The same exe also runs on Linux / Steam Deck through Proton.
@@ -114,6 +114,15 @@ puzzle steps, inventory, item pickups, moving parts with sane values). Anything 
 - Rule of thumb: no engine errors in normal play. Each error leaks memory in UE4SS 3.0.1 and eventually crashes the game.
 
 ## Changelog
+
+### 1.7.9
+- **Chapter 3 co-op is here (BETA).** See your friends, shared doors, levers, items, upgrades, story progress and checkpoints, F6 teleport (also into other areas), ping, chat, respawn at a friend.
+- **New Chapter 3 map:** colour pictures of the areas, with your friends and pings on them.
+- **Tidier chapter settings:** tabs for World, Players and This PC.
+- **Map options:** 15 / 30 / 60 updates per second and three quality levels. Map switched off now really means no map.
+- **Your Steam launch options work now,** and there is a field for your own ones.
+- **The mod only runs when you start from the launcher** - starting via Steam gives you the normal game.
+- **Fixed:** a short freeze every second with the map, and a Chapter 3 crash. The 60 fps limit and the unused flashlight key are gone.
 
 ### 1.7.8
 - **New: map (Chapter 1 and 2).** Switch it on in the launcher (chapter settings: "Minimap") or press **N** in the game.

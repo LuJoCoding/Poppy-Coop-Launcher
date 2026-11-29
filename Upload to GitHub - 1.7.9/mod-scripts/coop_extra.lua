@@ -51,6 +51,8 @@ end
 -- constructed here). If that fails, the old floating text in front of the camera is used.
 local Popup = { list = {}, actors = {}, cls = nil, off = false }
 local Radar = { on = Cfg.minimap == true or Cfg.minimap == "true", req = false }   -- 1.7.7 minimap state
+-- map switched off in the launcher: no map at all (neither key opens one)
+Radar.disabled = Cfg.minimap == false or Cfg.minimap == "false"
 local popups_tick        -- defined below; exported for offline use (trailer ghosts)
 local POPUP_TIME, POPUP_MAX = 4.5, 3
 local UI = { state = "new", feed = {}, FEED_MAX = 6, FEED_TIME = 7, CHAT_TIME = 11, FADE = 0.6, seq = 0,
@@ -161,6 +163,20 @@ function UI.build()
     local pc = Game.pc
     if not valid(pc) then return false end
     local wbl = StaticFindObject("/Script/UMG.Default__WidgetBlueprintLibrary")
+    -- 1.8.0 Chapter 3: our widget belongs to the game instance and survives a level change - the old one stayed
+    -- on screen under the new one (a second, frozen minimap / feed; seen with the big map open). Take every
+    -- earlier one off the screen first (FindAllOf only lists live objects; plain UserWidget = only ours).
+    if P.CHAPTER == 3 then
+        for _, ow in ipairs(FindAllOf("UserWidget") or {}) do
+            pcall(function()
+                if not ow:IsValid() then return end
+                local tr = ow.WidgetTree
+                if tr and tr:IsValid() and tr:GetFName():ToString() == "PoppyCoopUITree" and ow:IsInViewport() then
+                    ow:RemoveFromParent()
+                end
+            end)
+        end
+    end
     local w = wbl:Create(pc, UI.cls("UserWidget"), pc)
     if not valid(w) then error("no widget") end
     UI.tree = StaticConstructObject(UI.cls("WidgetTree"), w, FName("PoppyCoopUITree"))
@@ -464,6 +480,12 @@ UI.MAP_RT_CH2 = 1024
 UI.TRI_COLORS = { "yellow", "orange", "red", "pink", "purple", "green", "teal", "blue" }
 UI.RADAR = { R = 110, RANGE = 1200, X = -24, Y = 24, MAX = 8, HZ = 1 / 30,
     BIG = 430, BIG_RANGE = 3500, CAP_HZ = 1 / 15, UP = 240, FLOOR_STEP = 250, FLOOR_WAIT = 1.5, MAX_RANGE = 20000, BIG_OPACITY = 0.8, RT = 1024 }   -- 1.7.8: RT 512 -> 1024 + mip maps (sharper big map)
+-- 1.7.9: launcher map options (config map_hz = pictures per second, map_res = picture size)
+do
+    local hz, res = tonumber(Cfg.map_hz), tonumber(Cfg.map_res)
+    if hz == 15 or hz == 30 or hz == 60 then UI.RADAR.CAP_HZ = 1 / hz; UI.RADAR.HZ = math.min(UI.RADAR.HZ, 1 / hz) end
+    if res == 512 or res == 1024 or res == 2048 then UI.MAP_RT_CH2 = res; UI.RADAR.RT = res end
+end
 -- the map picture: a camera looking straight down from just above your head (ceilings above you are not in
 -- the picture), orthographic, the lit picture brightened (colour gain) so dark areas stay readable.
 -- One camera for both maps: it films the small or the big area, whichever is shown, 4 times a second.
@@ -472,6 +494,13 @@ function MapCam.drop()
     MapCam.cap, MapCam.comp, MapCam.rt, MapCam.world, MapCam.rts = nil, nil, nil, nil, nil
     MapCam.hidden, MapCam.blend, MapCam.hide_at, MapCam.fogs = {}, {}, nil, {}
     MapCam.vlights, MapCam.vnear, MapCam.vnear_at = {}, {}, nil
+    if MapCam.m3 then MapCam.m3.drop() end         -- Chapter 3 floor plan: its render targets / holders too
+end
+-- 1.8.0: Chapter 3 has no camera picture (captures crash it): an explored floor plan from traces instead
+-- (coop_map3.lua; drawn with a canvas into render targets, shown in the same map views)
+if P.CHAPTER == 3 then
+    local okm, m3 = pcall(require, "coop_map3")
+    if okm and type(m3) == "table" then MapCam.m3 = m3 else log("map: Chapter 3 floor plan not loaded: %s", tostring(m3)) end
 end
 -- 1.7.8: things the map camera must not show (only for the camera - the game still draws them):
 -- * meshes with a translucent / additive material: the levels' fog and colour boxes ("FogDense", "FOGCAVE",
@@ -485,19 +514,23 @@ MapCam.hidden, MapCam.blend, MapCam.fogs, MapCam.vlights, MapCam.vnear = {}, {},
 -- the level, not counted). One fixed gain was too dark in dark rooms and too glaring in the Game Station.
 MapCam.AE = { TARGET = 55, MIN = 1.2, MAX = 5, EVERY = 1 }
 function MapCam.auto_gain(comp)
+    -- 1.7.9: ONE pixel per call, spread over the second (16 reads in a row stalled the GPU: a hitch every second)
     local A, t = MapCam.AE, now()
-    if MapCam.ae_at and t - MapCam.ae_at < A.EVERY then return end
+    if MapCam.ae_at and t - MapCam.ae_at < A.EVERY / 16 then return end
     MapCam.ae_at = t
     local krl = MapCam.krl or StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary")
     MapCam.krl = krl
     local w, rt = UEHelpers.GetWorld(), MapCam.rt
     local size = UI.MAP_RT_CH2
-    local sum, n = 0, 0
-    for i = 1, 4 do for j = 1, 4 do
-        local px = krl:ReadRenderTargetPixel(w, rt, math.floor(size * (i - 0.5) / 4), math.floor(size * (j - 0.5) / 4))
-        local v = ((px.R or 0) + (px.G or 0) + (px.B or 0)) / 3
-        if v > 6 then sum, n = sum + v, n + 1 end
-    end end
+    local k = MapCam.ae_k or 0
+    local i, j = k % 4 + 1, math.floor(k / 4) + 1
+    local px = krl:ReadRenderTargetPixel(w, rt, math.floor(size * (i - 0.5) / 4), math.floor(size * (j - 0.5) / 4))
+    local v = ((px.R or 0) + (px.G or 0) + (px.B or 0)) / 3
+    if v > 6 then MapCam.ae_sum, MapCam.ae_n = (MapCam.ae_sum or 0) + v, (MapCam.ae_n or 0) + 1 end
+    MapCam.ae_k = (k + 1) % 16
+    if MapCam.ae_k ~= 0 then return end
+    local sum, n = MapCam.ae_sum or 0, MapCam.ae_n or 0
+    MapCam.ae_sum, MapCam.ae_n = 0, 0
     if n < 3 then return end
     local avg = sum / n
     local g = MapCam.tint or 3
@@ -511,10 +544,15 @@ function MapCam.composite()
     local w, rt, raw = UEHelpers.GetWorld(), MapCam.rt, MapCam.raw
     if not (valid(rt) and valid(raw)) then return end
     krl:ClearRenderTarget2D(w, rt, { R = 0, G = 0, B = 0, A = 1 })
-    local cv = {}
-    krl:BeginDrawCanvasToRenderTarget(w, rt, cv, {}, cv)
+    -- three DIFFERENT out tables (1.7.9): one table passed twice made UE4SS fail now and then with
+    -- "Ref was not table" (not catchable) - found in Chapter 3, same call here. The canvas lands in the 1st.
+    local cv, cv2, cv3 = {}, {}, {}
+    krl:BeginDrawCanvasToRenderTarget(w, rt, cv, cv2, cv3)
+    if not cv.Canvas and cv3.Canvas then cv = cv3 end
     local T, N = MapCam.tint or 3, UI.MAP_RT_CH2
     pcall(function()
+        -- (Chapter 3, level change: BeginDraw gave no canvas -> "member function on nullptr", not catchable)
+        if not (cv.Canvas and cv.Canvas:IsValid()) then return end
         cv.Canvas:K2_DrawTexture(raw, { X = 0, Y = 0 }, { X = N, Y = N }, { X = 0, Y = 0 }, { X = 1, Y = 1 },
             { R = T, G = T, B = T, A = 1 }, 3, 0, { X = 0.5, Y = 0.5 })   -- 3 = additive: the alpha stays 1
     end)
@@ -543,7 +581,9 @@ function MapCam.hide_scan(comp)
             local k = a:GetAddress()
             if hidden[k] ~= nil then return end
             hidden[k] = false
-            local mi = a.StaticMeshComponent:GetMaterial(0)
+            local smc = a.StaticMeshComponent           -- (Chapter 3: a call on a null object can't be caught)
+            if not (smc and smc:IsValid()) then return end
+            local mi = smc:GetMaterial(0)
             if not mi or not mi:IsValid() then return end
             local mk = mi:GetAddress()
             local b = blend[mk]
@@ -596,7 +636,7 @@ function MapCam.hide_scan(comp)
 end
 -- show the camera pictures in a map view (its stacked images); opacity on the whole stack
 function MapCam.bind(v, op)
-    if not v or not MapCam.rts then return end
+    if not v or not MapCam.rts or MapCam.failed then return end
     for k, img in ipairs(v.imgs) do
         pcall(function() img:SetBrushResourceObject(MapCam.rts[k] or MapCam.rt) end)
     end
@@ -604,19 +644,43 @@ function MapCam.bind(v, op)
 end
 table.insert(Handlers.unload, MapCam.drop)
 UI.mapcam_drop = MapCam.drop
+-- the map picture off for this session (radar dots and pings stay): the last picture is hidden, not left frozen
+function MapCam.off(why)
+    if MapCam.failed then return end
+    MapCam.failed = true
+    log("map camera: %s - map picture off (radar dots only)", tostring(why))
+    for _, v in ipairs({ UI.radar and UI.radar.small, UI.radar and UI.radar.big }) do
+        if v and v.pic then pcall(function() v.pic:SetRenderOpacity(0) end) end
+    end
+end
 function MapCam.new_rt(krl, world)
     local N = UI.MAP_RT_CH2
-    if P.CHAPTER ~= 2 then   -- (UE5 - Chapter 1 and 3-5: one more parameter)
+    -- parameter count per engine: Chapter 2 (UE4) and Chapter 3 (UE 5.1, checked in its PDB: no bSupportUAVs)
+    -- have 6, Chapter 1 (newer UE5) 7. (1.7.9: Chapter 3 got 7 -> an error that can't be caught there, every frame)
+    if P.CHAPTER ~= 2 and P.CHAPTER ~= 3 then
         return krl:CreateRenderTarget2D(world, N, N, 2, { R = 0, G = 0, B = 0, A = 1 }, false, false)
     end
     return krl:CreateRenderTarget2D(world, N, N, 2, { R = 0, G = 0, B = 0, A = 1 }, false)
 end
 function MapCam.ensure()
+    -- Chapter 3 (tested 2026-11-28): every SceneCapture2D CaptureScene - ortho or perspective, base colour or lit,
+    -- even one picture per 2 s - crashes the render thread after a few to ~50 pictures (ACCESS_VIOLATION, the game
+    -- hangs in the crash handler). Radar dots only there.
+    if P.CHAPTER == 3 then MapCam.off("Chapter 3: scene captures crash the game"); return false end
     local world = UEHelpers.GetWorld()
     local wa = valid(world) and try(function() return world:GetAddress() end)
     if MapCam.cap and MapCam.world == wa then return true end
     MapCam.drop()
     if MapCam.failed or not wa then return false end
+    -- Chapter 3: pcall can't catch UE4SS's own errors (a wrong engine call ends the whole Lua callback - the chat
+    -- and messages too). The flag stays set when the setup below never came back: the map picture is then off for
+    -- the session (radar dots only) instead of failing every frame.
+    if MapCam.ens_try then
+        MapCam.ens_try = nil
+        MapCam.off("the setup broke off last time")
+        return false
+    end
+    MapCam.ens_try = true
     local ok, err = pcall(function()
         local krl = StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary")
         local rts = {}
@@ -652,7 +716,8 @@ function MapCam.ensure()
         -- SCS_FinalColorLDR: the lit picture (base colour alone writes alpha 0 = an invisible image); brightened
         -- in the widget (ColorAndOpacity > 1) so dark rooms stay readable
         c.CaptureSource = MapCam.unlit and 7 or 2      -- 7 = SCS_BaseColor
-        pcall(function() c.bAutoCalculateOrthoPlanes = true end)   -- (UE5: else large areas came out black)
+        -- (UE5: else large areas came out black; Chapter 3's UE 5.1 doesn't have it)
+        if P.CHAPTER ~= 3 then pcall(function() c.bAutoCalculateOrthoPlanes = true end) end
         -- brighter and a bit more contrast (exposure settings are ignored by captures; colour gain works)
         pcall(function()
             local pp = c.PostProcessSettings
@@ -680,6 +745,7 @@ function MapCam.ensure()
         MapCam.cap, MapCam.comp, MapCam.rt, MapCam.world = cap, c, rt, wa
         MapCam.rts, MapCam.idx = rts, 1
     end)
+    MapCam.ens_try = nil
     if not ok then
         MapCam.fails = (MapCam.fails or 0) + 1
         log("map camera failed (%d): %s", MapCam.fails, tostring(err))
@@ -706,8 +772,15 @@ function MapCam.shoot(me, yawdeg, width)
     local cap, comp = MapCam.cap, MapCam.comp
     local pawn = Game.pawn
     local function go()
-        if MapCam.cap ~= cap or MapCam.busy then return end
-        MapCam.busy = true                              -- (a capture can run game code that ticks us again)
+        -- busy for more than a second = the last capture never came back (Chapter 3: an engine error there
+        -- can't be caught and ends the callback) -> the map picture is off instead of breaking every frame
+        if MapCam.busy and os.clock() - (MapCam.busy_at or 0) > 1 then
+            MapCam.busy = false
+            MapCam.off("a capture broke off")
+            return
+        end
+        if MapCam.cap ~= cap or MapCam.busy or MapCam.failed then return end
+        MapCam.busy, MapCam.busy_at = true, os.clock()   -- (a capture can run game code that ticks us again)
         pcall(function()
             -- your own body / GrabPack hands are not in the picture (they covered the middle)
             if pawn ~= MapCam.hidden_pawn and valid(pawn) then
@@ -926,7 +999,14 @@ local function view_fill(v, me, cyw, syw, range, edge_ok)
         local m = math.max(math.abs(px), math.abs(py))
         local edge = m > v.R
         if edge then px, py = px / m * v.R, py / m * v.R end
-        pcall(function() slot:SetPosition({ X = v.cx + px, Y = v.cy + py }) end)
+        -- 1.8.0: only when it moved by a pixel or more (an engine call per marker and tick was most of the map tick)
+        local qx, qy = math.floor(v.cx + px + 0.5), math.floor(v.cy + py + 0.5)
+        v.pos = v.pos or setmetatable({}, { __mode = "k" })
+        local last = v.pos[slot]
+        if not last or last[1] ~= qx or last[2] ~= qy then
+            v.pos[slot] = { qx, qy }
+            pcall(function() slot:SetPosition({ X = qx, Y = qy }) end)
+        end
         return px, py, edge, math.sqrt(dx * dx + dy * dy)
     end
     -- friends in id order, so the colour swap for doubles is the same every time
@@ -999,6 +1079,13 @@ local function view_fill(v, me, cyw, syw, range, edge_ok)
     end
 end
 function UI.radar_tick(t)
+    if Radar.disabled then
+        if Radar.req or Radar.bigreq then
+            Radar.req, Radar.bigreq = false, false
+            popup("The map is switched off in the launcher (chapter settings)", "me")
+        end
+        return
+    end
     if Radar.req then
         Radar.req = false
         Radar.on = not Radar.on
@@ -1020,7 +1107,7 @@ function UI.radar_tick(t)
     local smallon = Radar.on and pawn_ok and not bigon
     UI.radar_show(smallon)
     if not (smallon or bigon) then return end
-    if t - (Radar.at or -1) < UI.RADAR.HZ then return end
+    if t - (Radar.at or -1) < UI.RADAR.HZ * 0.9 then return end
     Radar.at = t
     local C = UI.RADAR
     local me = try(function() return Game.pawn:K2_GetActorLocation() end)
@@ -1050,7 +1137,13 @@ function UI.radar_tick(t)
     if v.ang ~= ang then v.ang = ang; pcall(function() v.me:SetRenderTransformAngle(ang) end) end
     -- 1.7.8: only a real level load stops the picture; the short quiet times when areas stream in / out
     -- (1.5-4 s, often in Chapter 1's corridors) froze the map although a capture touches no level objects
-    if t - (Radar.cap_at or -1) >= C.CAP_HZ and not (P.Quiet and P.Quiet.load) then
+    if MapCam.m3 then
+        -- Chapter 3: the floor plan (scans, draws and copies its picture itself, within a time budget)
+        if not (P.Quiet and P.Quiet.load) then
+            local okm, em = pcall(MapCam.m3.frame, me, range, v, bigon, t, bigon and C.BIG_OPACITY or 0.92)
+            if not okm then MapCam.m3.busy = false; if not Radar.m3err then Radar.m3err = true; log("map floor plan: %s", tostring(em)) end end
+        end
+    elseif t - (Radar.cap_at or -1) >= C.CAP_HZ and not (P.Quiet and P.Quiet.load) then
         Radar.cap_at = t
         MapCam.shoot(me, 0, range * 2)
     end
@@ -1069,7 +1162,32 @@ popups_tick = function()
         and not Radar.on and not Radar.shown and not Radar.big and not Radar.bigshown and not Radar.req
         and not Radar.bigreq then return end
     if not UI.ensure() then return end
-    do local okr, er = pcall(UI.radar_tick, t); if not okr and not Radar.err then Radar.err = true; log("minimap: %s", tostring(er)) end end
+    -- (Chapter 3: an engine error in the map can't be caught - it ended this whole tick, chat and messages too.
+    -- A map tick that never came back switches itself off: only the picture when the camera was the cause)
+    if Radar.inflight then
+        Radar.inflight = nil
+        if MapCam.m3 and MapCam.m3.busy then          -- Chapter 3 floor plan: only its picture off
+            MapCam.m3.busy = false
+            MapCam.m3.off("an engine call broke off the map tick")
+            for _, mv in ipairs({ UI.radar and UI.radar.small, UI.radar and UI.radar.big }) do
+                if mv and mv.pic then pcall(function() mv.pic:SetRenderOpacity(0) end) end
+            end
+        elseif MapCam.ens_try or MapCam.busy then
+            MapCam.ens_try, MapCam.busy = nil, false
+            MapCam.off("the camera broke off the map tick")
+        elseif not Radar.broken then
+            Radar.broken = true
+            log("minimap: the map tick broke off - minimap off for this session")
+            pcall(UI.radar_show, false)
+            if UI.radar and UI.radar.big then pcall(view_show, UI.radar.big, false) end
+        end
+    end
+    if not Radar.broken then
+        Radar.inflight = true
+        local okr, er = pcall(UI.radar_tick, t)
+        Radar.inflight = nil
+        if not okr and not Radar.err then Radar.err = true; log("minimap: %s", tostring(er)) end
+    end
     UI.feed_tick(t)
     UI.chat_tick()
     if UI.stat_until and UI.stat_until > 0 and t > UI.stat_until then UI.stat_until = 0; UI.vis(UI.stat, false) end
@@ -2104,7 +2222,9 @@ table.insert(Handlers.join, function(id)
 end)
 table.insert(Handlers.unload, function() Anim.parts, Anim.byKey, Anim.scan_at = {}, {}, -100 end)
 -- physics props moved by other players: late queue only
-if P.Late then table.insert(P.Late.every, { function() motion_apply() end, "motion_apply" }) end
+-- (Chapter 1 only: the queue only ever ran there; Chapter 3 has a late hook of its own now - main.lua Late - and
+-- Chapter 2 calls motion_apply right in motion_tick)
+if P.Late and P.CHAPTER == 1 then table.insert(P.Late.every, { function() motion_apply() end, "motion_apply" }) end
 -- reading/applying bridge animation: late queue only (never inside an actor tick)
 if P.CHAPTER == 1 and P.Late then
     table.insert(P.Late.every, { function()
@@ -2458,3 +2578,276 @@ end
 
 -- a whole new world (respawn, Load Game): parts cached or queued before belong to the old one
 table.insert(Handlers.unload, function() P.LevelGen = (P.LevelGen or 0) + 1 end)
+
+-- Chapter 3 (Deep Sleep) ---------------------------------------------------------------------------------------
+-- UE 5.1 with UE4SS 3.0.1: pcall does NOT catch UE4SS's own errors there (a wrong engine call ends the whole Lua
+-- callback), so every call below has its exact parameter count from the game's PDB, and every object is checked
+-- with IsValid before it is used. (in a do-block: its locals don't count against this file's 200)
+do
+if P.CHAPTER == 3 then
+    local SKC = "/Script/Engine.SkeletalMeshComponent"
+    -- the friends' figure: a Chapter-2-style toy figure with the GrabPack (coop_fig3.lua; main.lua uses P.Fig3).
+    -- Without it (file missing / config ch3_figure=false) the jointed mannequin below with GrabPack hands is used.
+    do
+        local okf, f3 = pcall(require, "coop_fig3")
+        if not okf or type(f3) ~= "table" then log("figure: coop_fig3 not loaded (%s) - mannequin figure", tostring(f3)) end
+    end
+
+    -- GrabPack hands on the friends' figures: the jointed figure (main.lua, m1) ends its arms in round fists.
+    -- Like Chapter 5 (coop_ch5.lua), each fist gets a real GrabPack hand: the mesh and materials of the local
+    -- player's own first-person hands (already loaded - nothing is loaded in UE5 chapters), placed on the fist and
+    -- pointing along the forearm. Rotation / scale / offset are tunable live (dev exec: P.H3.yaw = 90 ...).
+    local H3 = { on = Cfg.ch3_hands ~= false and Cfg.ch3_hands ~= "false", scale = 1.0, pitch = 0, yaw = -90, roll = 0, fwd = 2 }
+    P.H3 = H3
+    local Src = { tries = 0, next = 0 }     -- Src.L / Src.R = { mesh = path, mats = { path or false ... }, mirror }
+    -- "left" / "right" from a component / actor / mesh name ("SK_LeftHand", "..._Blue", "RightHand" ...)
+    local function side_of(txt)
+        local l = tostring(txt or ""):lower()
+        if not l:find("hand", 1, true) then return nil end
+        if l:find("left", 1, true) then return "L" end
+        if l:find("right", 1, true) then return "R" end
+        if l:find("blue", 1, true) then return "L" end
+        if l:find("red", 1, true) then return "R" end
+        return nil
+    end
+    -- the skeletal hand meshes of one actor: { side, mesh path, material paths, mirrored }
+    local function hand_comps(actor, cands, seen, extra)
+        local cls = StaticFindObject(SKC)
+        if not valid(cls) or not valid(actor) then return end
+        local list = actor:K2_GetComponentsByClass(cls) or {}
+        for i = 1, #list do
+            local c = list[i]:get()
+            if valid(c) then
+                local cname = c:GetFName():ToString()
+                local mesh = c:GetSkeletalMeshAsset()
+                local mpath = valid(mesh) and fullpath(mesh)
+                if mpath then
+                    seen[#seen + 1] = cname .. "=" .. mpath
+                    local side = side_of(cname) or side_of(extra) or side_of(mpath:match("([^/]+)$"))
+                    if side and not cands[side] then
+                        local mats = {}
+                        local n = tonumber(c:GetNumMaterials()) or 0
+                        for k = 0, math.min(n, 8) - 1 do
+                            local m = c:GetMaterial(k)
+                            mats[k + 1] = valid(m) and fullpath(m) or false
+                        end
+                        local s = c:K2_GetComponentScale()
+                        local mirror = s and ((s.X or 1) * (s.Y or 1) * (s.Z or 1)) < 0 or false
+                        cands[side] = { mesh = mpath, mats = mats, mirror = mirror }
+                    end
+                end
+            end
+        end
+    end
+    local function find_hands()
+        if Src.ok then return true end
+        if Src.tries >= 6 or os.clock() < Src.next then return false end
+        Src.tries, Src.next = Src.tries + 1, os.clock() + 5
+        local pawn = Game.pawn
+        if not valid(pawn) then return false end
+        local cands, seen = {}, {}
+        -- the player's own components first, then the hand actors (WiredHand) if the hands are actors of their own
+        hand_comps(pawn, cands, seen, nil)
+        if not (cands.L or cands.R) then
+            for _, a in ipairs(FindAllOf("WiredHand") or {}) do
+                if valid(a) and not (cands.L and cands.R) then
+                    local an = fullpath(a) or ""
+                    if not an:find("Default__", 1, true) then
+                        hand_comps(a, cands, seen, a:GetClass():GetFName():ToString() .. " " .. a:GetFName():ToString())
+                    end
+                end
+            end
+        end
+        if Src.tries == 1 or cands.L or cands.R then log("ch3 hands: skeletal meshes seen: %s", table.concat(seen, ", ")) end
+        -- one side only: the other one is the same hand mirrored
+        if cands.L and not cands.R then cands.R = { mesh = cands.L.mesh, mats = cands.L.mats, mirror = not cands.L.mirror } end
+        if cands.R and not cands.L then cands.L = { mesh = cands.R.mesh, mats = cands.R.mats, mirror = not cands.R.mirror } end
+        if not cands.L then
+            if Src.tries >= 6 then log("ch3 hands: no GrabPack hand mesh found on the player - figures keep their fists") end
+            return false
+        end
+        Src.L, Src.R, Src.ok = cands.L, cands.R, true
+        log("ch3 hands: L=%s R=%s", Src.L.mesh, Src.R.mesh)
+        return true
+    end
+    local function spawn_hand(p, side, at)
+        local s = Src[side]
+        local world = UEHelpers.GetWorld()
+        local cls = StaticFindObject("/Script/Engine.SkeletalMeshActor")
+        local mesh = s and StaticFindObject(s.mesh)
+        if not (valid(world) and valid(cls) and valid(mesh)) then return nil end
+        local a = world:SpawnActor(cls, { X = at.X, Y = at.Y, Z = at.Z }, { Pitch = 0, Yaw = 0, Roll = 0 })
+        if not valid(a) then return nil end
+        a:SetActorEnableCollision(false)
+        local c = a.SkeletalMeshComponent
+        if not valid(c) then a:K2_DestroyActor(); return nil end
+        c:SetSkeletalMeshAsset(mesh)
+        c:SetCollisionEnabled(0)
+        c:SetCastShadow(false)
+        for k, mp in ipairs(s.mats) do
+            local m = mp and StaticFindObject(mp)
+            if valid(m) then c:SetMaterial(k - 1, m) end      -- else the mesh's own material stays
+        end
+        -- in the figure's parts, so it is destroyed together with the figure
+        local n = 0
+        for k in pairs(p.parts) do n = math.max(n, k) end
+        p.parts[n + 1] = a
+        p.paths = p.paths or {}
+        p.paths[n + 1] = fullpath(a)
+        return a
+    end
+    local function loc_of(a) return valid(a) and a:K2_GetActorLocation() or nil end
+    -- where the figure's fist / elbow is: main.lua's m1_update keeps the world positions it just set (p.m1w),
+    -- so no engine read is needed (4 K2_GetActorLocation per figure and frame before)
+    local function part_at(p, name)
+        local w = p.m1w and p.m1w[name]
+        if w then return w end
+        return loc_of(p.parts[p.m1[name]])
+    end
+    local function hands_tick()
+        local t = now()
+        for _, p in pairs(P.Puppets or {}) do
+            if p.m1 and p.parts then
+                -- a side that could not be made yet (mesh not found / spawn failed) is tried again every 2 s,
+                -- 5 times at most (before, an empty p.h3 left the fists for the rest of the session)
+                if (not p.h3 or (p.h3_miss and t >= (p.h3_next or 0))) and (p.h3_tries or 0) < 5 and find_hands() then
+                    p.h3 = p.h3 or {}
+                    p.h3_tries, p.h3_next, p.h3_miss = (p.h3_tries or 0) + 1, t + 2, nil
+                    for _, side in ipairs({ "L", "R" }) do
+                        if not p.h3[side] then
+                            local fist = p.parts[p.m1["fist" .. side]]
+                            local at = valid(fist) and part_at(p, "fist" .. side)
+                            if at then p.h3[side] = spawn_hand(p, side, at) end
+                            if p.h3[side] then fist:SetActorHiddenInGame(true); p.h3gen = nil else p.h3_miss = true end
+                        end
+                    end
+                end
+                -- the figure didn't move (m1_update skipped its engine calls) and nothing was tuned: hands stay too
+                local key = (p.m1gen or 0) .. " " .. H3.scale .. " " .. H3.pitch .. " " .. H3.yaw .. " " .. H3.roll .. " " .. H3.fwd
+                if p.h3gen == key then goto next_fig end
+                p.h3gen = key
+                for side, hand in pairs(p.h3 or {}) do
+                    local f = valid(hand) and part_at(p, "fist" .. side)
+                    local e = f and part_at(p, "elbow" .. side)
+                    if f and e then
+                        local dx, dy, dz = f.X - e.X, f.Y - e.Y, f.Z - e.Z
+                        local len = math.max(0.001, math.sqrt(dx * dx + dy * dy + dz * dz))
+                        local yaw = math.deg(math.atan(dy, dx))
+                        local pitch = math.deg(math.atan(dz, math.sqrt(dx * dx + dy * dy)))
+                        hand:K2_SetActorLocationAndRotation(
+                            { X = f.X + dx / len * H3.fwd, Y = f.Y + dy / len * H3.fwd, Z = f.Z + dz / len * H3.fwd },
+                            { Pitch = pitch + H3.pitch, Yaw = yaw + H3.yaw, Roll = (side == "L" and H3.roll or -H3.roll) }, false, {}, true)
+                        local sc = H3.scale
+                        local key = sc .. (Src[side] and Src[side].mirror and "m" or "")
+                        if p["h3sc" .. side] ~= key then
+                            p["h3sc" .. side] = key
+                            hand:SetActorScale3D({ X = sc, Y = (Src[side] and Src[side].mirror) and -sc or sc, Z = sc })
+                        end
+                    end
+                end
+            end
+            ::next_fig::
+        end
+    end
+    if H3.on then
+        table.insert(Handlers.tick, function(dt, have)
+            if not have or not next(P.Puppets or {}) then return end
+            if P.crumb then P.crumb("ch3: hands") end
+            hands_tick()
+        end)
+    end
+    -- a new world: the player (and its hands) are new - look again (paths only are kept, but they can be gone)
+    table.insert(Handlers.unload, function() Src.L, Src.R, Src.ok, Src.tries, Src.next = nil, nil, nil, 0, 0 end)
+
+    -- death: Chapter 3 has no level reload (InstantDeath -> death screen ~6 s -> the SAME player respawns at the
+    -- checkpoint), so main.lua's ClientRestart never runs. The player's IsPlayerAlive() (native, no parameters)
+    -- is read 4 times a second: Game.dead drives the fallen figure (state flag 16), the spectator camera and
+    -- "Respawn at a friend".
+    local D3 = { at = -100 }
+    local RESPAWN_TP = Cfg.respawn_at_friend == true or Cfg.respawn_at_friend == "true"
+    table.insert(Handlers.tick, function(dt, have)
+        if not have then return end
+        local t = now()
+        if t - D3.at < 0.25 then return end
+        D3.at = t
+        local pawn = Game.pawn
+        if not valid(pawn) then return end
+        local pa = pawn:GetAddress()
+        if pa ~= D3.pawn then
+            -- only a WireCharacter has IsPlayerAlive (calling a function that isn't there can't be caught here)
+            D3.pawn, D3.seen_alive, D3.ok = pa, false, false
+            local sc = pawn:GetClass()
+            for _ = 1, 12 do
+                if not (sc and sc:IsValid()) then break end
+                local n = sc:GetFName():ToString()
+                if n == "WireCharacter" then D3.ok = true; break end
+                if n == "Actor" or n == "Object" then break end
+                sc = sc:GetSuperStruct()
+            end
+            if not D3.ok then log("ch3: the player is no WireCharacter - no death check") end
+        end
+        if not D3.ok then return end
+        if Game.loading then D3.false_at = nil; return end
+        local alive = pawn:IsPlayerAlive()
+        if alive == true then D3.seen_alive = true end
+        if not D3.seen_alive then return end           -- (not alive yet while the game starts)
+        -- one "not alive" sample is not a death (a cutscene / a load can flip it for a moment): it has to stay
+        -- so for at least 1 s (5 samples in a row)
+        if alive == false then D3.false_at = D3.false_at or t else D3.false_at = nil end
+        if alive == false and not Game.dead and t - D3.false_at >= 1 then
+            Game.dead = true
+            Coop.send_event("died", "InstantDeath")
+            log("you died - your friends see you fall")
+        elseif alive == true and Game.dead then
+            Game.dead = false
+            Game.deaths = (Game.deaths or 0) + 1
+            -- the same world, but the game put it back to the checkpoint: read everything again and apply the
+            -- friends' doors / tags / items / checkpoint once more (coop_ch3.lua)
+            if P.CH3 and P.CH3.reset then pcall(P.CH3.reset) end
+            if RESPAWN_TP and next(Net.players) then Game.respawn_tp_at = now() + 1.5 end
+            log("respawned at the checkpoint%s", RESPAWN_TP and " - going to a friend in a moment" or "")
+        end
+    end)
+
+    -- hard mode (launcher "Harder enemies"): Chapter 3 runs no census, so the enemies are looked up here every
+    -- 8 s (FindAllOf("Character"), ~10-30 ms) - every Character that isn't the player gets +15 % speed per extra
+    -- player (at most +45 %), once.
+    if Cfg.hard_mode == true or Cfg.hard_mode == "true" then
+        local Hd = { at = -100, done = {} }
+        table.insert(Handlers.tick, function(dt, have)
+            if not have then return end
+            local t = now()
+            if t - Hd.at < 8 then return end
+            Hd.at = t
+            local n = 1
+            for id in pairs(Net.players) do if id < 900 then n = n + 1 end end
+            if n < 2 then return end
+            local f = 1 + 0.15 * math.min(3, n - 1)
+            local me = valid(Game.pawn) and Game.pawn:GetAddress()
+            local keep = {}               -- (only the Characters that still exist: done no longer grows all session)
+            for _, a in ipairs(FindAllOf("Character") or {}) do
+                if valid(a) then
+                    local ad = a:GetAddress()
+                    local fn = ad ~= me and fullpath(a) or ""
+                    local hk = tostring(ad) .. fn
+                    if ad ~= me then keep[hk] = true end
+                    if ad ~= me and not Hd.done[hk] then
+                        Hd.done[hk] = true
+                        local cn = a:GetClass():GetFName():ToString()
+                        if not fn:find("Default__", 1, true) and not cn:find("WireCharacter", 1, true) and not cn:find("PlayerBP", 1, true) then
+                            local cm = a.CharacterMovement
+                            if cm and cm:IsValid() then
+                                local v = tonumber(cm.MaxWalkSpeed)
+                                if v and v > 0 then cm.MaxWalkSpeed = v * f; log("hard mode: %s x%.2f", cn, f) end
+                            end
+                        end
+                    end
+                end
+            end
+            Hd.done = keep
+        end)
+        table.insert(Handlers.unload, function() Hd.done = {} end)
+    end
+    log("Chapter 3 extras: friend hands=%s, death check, hard mode=%s", tostring(H3.on), tostring(Cfg.hard_mode == true or Cfg.hard_mode == "true"))
+end
+end

@@ -352,19 +352,34 @@ static const std::unordered_map<std::wstring, std::wstring>& de_table() {
         { L"After dying you are teleported to a friend", L"Nach dem Tod wirst du zu einem Freund teleportiert" },
         { L"Solid friends", L"Freunde sind fest" },
         { L"You can't walk through friends and can stand on their head", L"Man läuft nicht durch Freunde und kann auf ihrem Kopf stehen" },
-        { L"Limit to 60 fps", L"Auf 60 fps begrenzen" },
+        { L"World", L"Welt" },
+        { L"This PC", L"Dieser PC" },
+        { L"Start options", L"Startoptionen" },
+        { L"Like in Steam", L"Wie in Steam" },
+        { L"e.g. -dx11 -ResX=1920 -ResY=1080", L"z. B. -dx11 -ResX=1920 -ResY=1080" },
+        { L"ONLY ON YOUR PC", L"NUR AUF DEINEM PC" },
+        { L"These only change your own game.", L"Das ändert nur dein eigenes Spiel." },
+        { L"Players", L"Spieler" },
+        { L"Display", L"Anzeige" },
+        { L"Map refresh rate", L"Karten-Bildrate" },
+        { L"Higher = smoother map, costs a little fps", L"Höher = flüssigere Karte, kostet etwas fps" },
+        { L"Map resolution", L"Karten-Auflösung" },
+        { L"Sharpness of the minimap and big map", L"Schärfe der Minimap und der großen Karte" },
+        { L" per second", L" pro Sekunde" },
+        { L"Low", L"Niedrig" },
+        { L"Medium", L"Mittel" },
+        { L"High", L"Hoch" },
         { L"Performance mode", L"Leistungsmodus" },
         { L"Harder enemies", L"Stärkere Gegner" },
         { L"Shared monsters (experimental)", L"Gemeinsame Monster (experimentell)" },
         { L"Huggy, Mommy & co. chase the same player for all", L"Huggy, Mommy & Co. jagen bei allen denselben Spieler" },
         { L"Enemies get faster with every extra player", L"Gegner werden mit jedem weiteren Spieler schneller" },
-        { L"Lower shadows and effects for more fps on weak PCs (switching it off restores them)", L"Weniger Schatten und Effekte für mehr fps auf schwachen PCs (Ausschalten stellt sie wieder her)" },
-        { L"Smoother on weaker PCs, less heat", L"Ruhiger auf schwächeren PCs, weniger Hitze" },
+        { L"Fewer shadows and effects = more fps on weak PCs", L"Weniger Schatten und Effekte = mehr fps auf schwachen PCs" },
         { L"On-screen messages", L"Meldungen im Spiel" },
         { L"Joined / died / teleport messages", L"Beigetreten / gestorben / Teleport-Meldungen" },
         { L"Minimap", L"Minimap" },
-        { L"Map + friends top right, big map on its own key", L"Karte + Freunde oben rechts, große Karte per eigener Taste" },
-        { L"Flashlight (Chapter 1)", L"Taschenlampe (Chapter 1)" },
+        { L"Map", L"Karte" },
+        { L"Minimap and big map. Off = no map at all", L"Minimap und große Karte. Aus = gar keine Karte" },
         { L"Developer mode", L"Entwicklermodus" },
         { L"Shows the record / replay movement keys (chapter settings).", L"Zeigt die Tasten zum Aufnehmen / Abspielen von Bewegungen (Kapitel-Einstellungen)." },
         { L"Developer mode on: record / replay keys are in the chapter settings.", L"Entwicklermodus an: Aufnahme-Tasten sind jetzt in den Kapitel-Einstellungen." },
@@ -400,10 +415,13 @@ static const std::unordered_map<std::wstring, std::wstring>& de_table() {
         { L"the game's .exe", L"die .exe des Spiels" },
         { L"Off = safer: their enemies can't reach you", L"Aus = sicherer: ihre Gegner erreichen dich nicht" },
         { L"How the launcher looks, plus a few extras.", L"Wie der Launcher aussieht, plus ein paar Extras." },
-        { L"Chapters 3 to 5 can be tried as experimental (Launcher settings). You can set up another chapter any time from the list on the left.", L"Kapitel 3 bis 5 kannst du experimentell testen (Launcher-Einstellungen). Ein anderes Kapitel kannst du jederzeit links in der Liste einrichten." },
         { L"Explore the abandoned toy factory together. Doors, power, puzzles, items, pullable objects and loaded areas are shared with everyone in your room.", L"Erkundet zusammen die verlassene Spielzeugfabrik. Türen, Strom, Rätsel, Gegenstände, ziehbare Objekte und geladene Bereiche werden mit allen im Raum geteilt." },
         { L"Explore the Game Station together. Doors, keys and items, power, checkpoints, pullable objects and loaded areas are shared - and Musical Memory and Whack-a-Wuggy are played together.", L"Erkundet zusammen die Game Station. Türen, Schlüssel und Gegenstände, Strom, Hebel und ziehbare Objekte werden geteilt - Musical Memory und Whack-a-Wuggy spielt ihr zusammen." },
-        { L"Beta: you see each other, and levers, valves, hand scanners, doors, picked-up items and story progress are shared. Some puzzles and chases aren't yet.", L"Beta: ihr seht euch, und Hebel, Ventile, Handscanner, Türen, aufgehobene Gegenstände und Story-Fortschritt werden geteilt. Manche Rätsel und Verfolgungen noch nicht." }
+        { L"Beta: you see each other, and levers, valves, hand scanners, doors, picked-up items and story progress are shared. Some puzzles and chases aren't yet.", L"Beta: ihr seht euch, und Hebel, Ventile, Handscanner, Türen, aufgehobene Gegenstände und Story-Fortschritt werden geteilt. Manche Rätsel und Verfolgungen noch nicht." },
+        { L"Beta: you see each other with GrabPack hands, with minimap, teleport, ping and chat. Doors, levers, hand scanners, power, story progress, items and checkpoints are shared. Some puzzles aren't yet.", L"Beta: ihr seht euch mit GrabPack-Händen, mit Minimap, Teleport, Markieren und Chat. Türen, Hebel, Handscanner, Strom, Story-Fortschritt, Gegenstände und Checkpoints werden geteilt. Manche Rätsel noch nicht." },
+        { L"Try Chapter 4: you see each other, but doors, puzzles and items aren't shared.", L"Kapitel 4 testen: ihr seht euch, Türen/Rätsel/Items noch nicht geteilt." },
+        { L"Experimental chapters are on - pick Chapter 4 on the left.", L"Experimentelle Kapitel sind an - wähle links Kapitel 4." },
+        { L"Chapter 4 can be tried as experimental (Launcher settings). You can set up another chapter any time from the list on the left.", L"Kapitel 4 kannst du experimentell testen (Launcher-Einstellungen). Ein anderes Kapitel kannst du jederzeit links in der Liste einrichten." }
     };
     return m;
 }
@@ -426,6 +444,7 @@ static HWND g_wnd;
 static Profile g_prof;
 static int g_sel = 0;                        // selected chapter index
 static Page g_page = Page::Chapter;
+static int g_set_tab = 0;                  // chapter settings: open tab of the room options (launcher.ini SettingsTab)
 static double g_s = 1.0;                     // drawing scale = DPI scale * window zoom
 static double g_dpi = 1.0, g_zoom = 1.0;
 static std::wstring g_toast;
@@ -681,6 +700,7 @@ static void button(int x, int y, int w, int h, const std::wstring& label, Btn st
     if (enabled) click(r, std::move(fn));
 }
 
+static bool launch_field(const std::wstring* v) { for (auto& c : g_ch) if (&c.launch_opts == v) return true; return false; }
 // a single-line text box; the focused one gets the keyboard (WM_CHAR)
 struct Field { std::wstring* value; size_t max; bool code; };
 static Field g_focus = { nullptr, 0, false };
@@ -693,9 +713,13 @@ static void textbox(int x, int y, int w, int h, std::wstring* value, size_t max,
     frame(r, mix(mix(C_LINE, C_DIM, ht), accent(), ft), 8, ft > 0.5 ? 2 : 1);
     RECT tr = { r.left + S(14), r.top, r.right - S(10), r.bottom };
     if (value->empty() && !focused) text(tr, placeholder, f, mix(C_DIM, C_BG, 0.3), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    else text(tr, *value, f, C_TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    else {
+        // longer than the box: while typing, show the end (where the caret is)
+        bool tail = focused && S(text_w(*value, f)) > tr.right - tr.left - S(4);
+        text(tr, *value, f, C_TEXT, (tail ? DT_RIGHT : DT_LEFT | DT_END_ELLIPSIS) | DT_VCENTER | DT_SINGLELINE);
+    }
     if (focused && g_caret_on) {
-        int cx = tr.left + S(text_w(*value, f)) + S(1);
+        int cx = std::min((int)(tr.left + S(text_w(*value, f)) + S(1)), (int)tr.right - S(2));
         RECT c = { cx, r.top + S(10), cx + S(2), r.bottom - S(10) };
         fill(c, accent());
     }
@@ -763,9 +787,29 @@ static void browse_folder(Chapter& c) {
 
 // "Speedrun mode" switched on: set the other switches to what a run needs (the mod forces the same values
 // while speedrun=true, so a friend's other switches can't slow it down); switched off: back to the defaults
+// personal speedrun setup (no switch in the launcher, only launcher.ini [Chapter<n>] SpeedrunApp=<exe>, e.g. LiveSplit):
+// speedrun mode then leaves the other switches alone and PLAY also starts that program
+static std::wstring speedrun_app(const Chapter& c) { return trim(ini_get(sec_name(c).c_str(), L"SpeedrunApp")); }
+static void start_speedrun_app(const Chapter& c) {
+    std::wstring app = speedrun_app(c);
+    const SyncOpt* sr = nullptr;
+    for (auto& o : c.sync) if (std::wstring(o.id) == L"speedrun") sr = &o;
+    if (app.empty() || !sr || !sr->value || !(sr->chapters & (1 << (c.num - 1)))) return;
+    size_t sl = app.find_last_of(L"\\/");
+    std::wstring name = sl == std::wstring::npos ? app : app.substr(sl + 1), dir = sl == std::wstring::npos ? L"" : app.substr(0, sl);
+    if (process_running(name.c_str())) return;                       // already open
+    std::wstring cmd = L"\"" + app + L"\"";
+    STARTUPINFOW si = { sizeof(si) };
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(app.c_str(), &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, dir.empty() ? nullptr : dir.c_str(), &si, &pi)) {
+        toast(tr(L"Couldn't start ") + name); return;
+    }
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+}
 static void speedrun_preset(Chapter& c, int changed) {
     if (std::wstring(c.sync[changed].id) != L"speedrun") return;
     bool on = c.sync[changed].value;
+    if (!speedrun_app(c).empty()) { toast(on ? tr(L"Speedrun mode on.") : tr(L"Speedrun mode off.")); return; }
     static const wchar_t* ON_IDS[] = { L"sync_activations", L"sync_destroy", L"sync_inventory", L"sync_hands", L"low_gfx" };
     std::vector<SyncOpt> def = default_sync();
     for (size_t i = 0; i < c.sync.size(); i++) {
@@ -910,6 +954,14 @@ static void draw_sidebar(int h) {
     fill(R(0, 0, 280, h), C_SIDE);
     text(R(28, 26, 240, 30), tr(L"POPPY PLAYTIME"), F_LOGO, C_TEXT, DT_LEFT | DT_SINGLELINE);
     text(R(28, 56, 240, 30), tr(L"CO-OP"), F_LOGO, acc_text(), DT_LEFT | DT_SINGLELINE);
+    // own builds of the developer (hidden launcher.ini [Launcher] DevBuild=1): marked next to the logo
+    static const bool dev_build = ini_get(L"Launcher", L"DevBuild") == L"1";
+    if (dev_build) {
+        int lx = 28 + text_w(tr(L"CO-OP"), F_LOGO) + 10;
+        RECT b = R(lx, 63, 132, 20);
+        fill(b, mix(C_CARD, C_WARN, 0.25), 6);
+        text(b, L"DEVELOPER VERSION", F_SMALL, C_WARN, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
 
     // profile card
     RECT pc = R(16, 100, 248, 58);
@@ -1170,7 +1222,7 @@ static void draw_not_found(Chapter& c, int y) {
     RECT pr = R(MX, y + 126, MW, 34);
     fill(pr, C_BG, 8);
     text(R(MX + 14, y + 126, MW - 28, 34), L"Steam\\" + depot, F_SMALL, C_TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    text(R(MX, y + 172, MW, 40), tr(L"If the game is somewhere else (another drive, a copied folder), choose the folder that contains ") + (c.experimental ? tr(L"the game's .exe") : c.exe) + tr(L" yourself."), F_SMALL, C_DIM);
+    text(R(MX, y + 172, MW, 40), tr(L"If the game is somewhere else (another drive, a copied folder), choose the folder that contains ") + (by_folder(c) ? tr(L"the game's .exe") : c.exe) + tr(L" yourself."), F_SMALL, C_DIM);
     Chapter* pc = &c;
     button(MX + MW - 220, y + 270, 220, 44, tr(L"Choose folder..."), Btn::Primary, [pc] { browse_folder(*pc); pc->found_where.clear(); });
     button(MX + MW - 380, y + 270, 148, 44, tr(L"Search again"), Btn::Ghost, [pc] { search_again(*pc); });
@@ -1187,7 +1239,7 @@ static void draw_setup(Chapter& c, int y) {
                                       : L"Where is Chapter " + std::to_wstring(c.num) + L" installed?", F_BIG, C_TEXT, DT_LEFT | DT_SINGLELINE);
     std::wstring tip = c.needs_ue5 ? L"Co-op needs Chapter 1 version 1.3 (the current Steam version). " : L"";
     tip += found ? tr(L"Is this the right folder? If not, pick another one with Browse.")
-                 : L"Pick the folder that contains " + (c.experimental ? tr(L"the game's .exe") : c.exe) + L" (Steam > right-click the game > Manage > Browse local files).";
+                 : L"Pick the folder that contains " + (by_folder(c) ? tr(L"the game's .exe") : c.exe) + L" (Steam > right-click the game > Manage > Browse local files).";
     text(R(MX, y + 68, MW, 40), tip, F_SMALL, C_DIM);
     draw_folder_row(c, y + 114);
 
@@ -1369,7 +1421,7 @@ static void draw_welcome(int h) {
         text(R(MX + i * (cw + 16) + 22, 356, cw - 44, 20), st, F_BOLD, hv ? acc_text() : C_TEXT, DT_LEFT | DT_SINGLELINE);
         click(r, [i] { g_sel = i; g_page = Page::Chapter; save_profile(); });
     }
-    text(R(MX, 410, MW, 40), tr(L"Chapters 3 to 5 can be tried as experimental (Launcher settings). You can set up another chapter any time from the list on the left."), F_SMALL, C_DIM);
+    text(R(MX, 410, MW, 40), tr(L"Chapter 4 can be tried as experimental (Launcher settings). You can set up another chapter any time from the list on the left."), F_SMALL, C_DIM);
     (void)h;
 }
 
@@ -1447,7 +1499,11 @@ static void draw_settings(int h) {
     const int KW = std::max(300, std::min(370, MW - 470));   // left column: 300 wide, more in a bigger window
     const int BW = (KW - 44) / 2;                            // half-width button in it
     std::vector<int> vis;                          // keys shown here (record / play only in developer mode)
-    for (int i = 0; i < (int)c.keys.size(); i++) if (!key_hidden(c.keys[i])) vis.push_back(i);
+    for (int i = 0; i < (int)c.keys.size(); i++) {
+        std::wstring id = c.keys[i].id;
+        if (key_hidden(c.keys[i]) || (!has_map(c) && (id == L"minimap" || id == L"bigmap"))) continue;   // no map in Chapters 4-5
+        vis.push_back(i);
+    }
     const int nk = (int)vis.size();
     // 1.7.8: the card grows with the number of keys (10 keys since the map keys; the old fixed 254 px card
     // let the last rows run under "Reset keys" and out of the card). Row step from the room the window has.
@@ -1475,31 +1531,91 @@ static void draw_settings(int h) {
     });
     text(R(MX + 176, ky - 4, KW - 180, 34), tr(L"Click a key, then press the new one"), F_SMALL, C_DIM);
 
-    // sync options
+    // room options (1.7.9: on tabs - World / Players / Display; the map options are on Display)
     const int SX = MX + KW + 12, SW = MW - KW - 12;
-    int nrows0 = 0;
-    for (auto& o : c.sync) if (o.chapters & (1 << (c.num - 1))) nrows0++;
-    // row height from the room the window has (bigger window = more air), 29..46
-    const int step = std::max(29, std::min(46, nrows0 ? (h - 44 - y - 74) / nrows0 : 46));
-    const int card_h = std::max(446, 40 + nrows0 * step + 34);
+    auto in_ch = [&](const SyncOpt& o) { return (o.chapters & (1 << (c.num - 1))) != 0; };
+    int per_tab[SYNC_TABS] = {};
+    for (auto& o : c.sync) if (in_ch(o)) per_tab[sync_tab(o)]++;
+    if (has_map(c)) per_tab[TAB_DISPLAY] += 2;                      // map refresh rate + resolution rows
+    per_tab[TAB_DISPLAY] += 1;                                        // start options
+    if (per_tab[g_set_tab] == 0) for (int t = 0; t < SYNC_TABS; t++) if (per_tab[t]) { g_set_tab = t; break; }
+    int nrows0 = 1;
+    for (int t = 0; t < SYNC_TABS; t++) nrows0 = std::max(nrows0, per_tab[t]);
+    const int TOP = 80;                                               // title + tab bar
+    // row height from the room the window has (bigger window = more air), 34..52; the card keeps one height for every tab
+    const int step = std::max(34, std::min(52, (h - 44 - y - TOP - 34) / nrows0));
+    const int card_h = std::max(446, TOP + nrows0 * step + 34);
     RECT sc = R(SX, y, SW, card_h);
     fill(sc, C_CARD, 14);
-    text(R(SX + 18, y + 14, SW - 36, 18), tr(L"SHARED WITH YOUR ROOM"), F_SMALL, acc_text(), DT_LEFT | DT_SINGLELINE);
+    text(R(SX + 18, y + 14, SW - 36, 18), tr(g_set_tab == TAB_DISPLAY ? L"ONLY ON YOUR PC" : L"SHARED WITH YOUR ROOM"), F_SMALL, acc_text(), DT_LEFT | DT_SINGLELINE);
+    {
+        static const wchar_t* TABS[SYNC_TABS] = { L"World", L"Players", L"This PC" };
+        int nt = 0;
+        for (int t = 0; t < SYNC_TABS; t++) if (per_tab[t]) nt++;
+        const int tw = (SW - 36 - (nt - 1) * 6) / std::max(1, nt);
+        int tx = SX + 18;
+        for (int t = 0; t < SYNC_TABS; t++) {
+            if (!per_tab[t]) continue;
+            button(tx, y + 38, tw, 30, tr(TABS[t]), t == g_set_tab ? Btn::Primary : Btn::Ghost, [t] {
+                g_set_tab = t; ini_set(L"Launcher", L"SettingsTab", std::to_wstring(t));
+            });
+            tx += tw + 6;
+        }
+    }
     int row = 0;
-    const int hint_dy = step < 30 ? 14 : step < 34 ? 15 : 17;
+    const int hint_dy = step < 38 ? 15 : 17;
+    const int ry0 = y + TOP + (step - (hint_dy + 16)) / 2 - 2;       // rows centred in their step
     for (int i = 0; i < (int)c.sync.size(); i++) {
         SyncOpt& o = c.sync[i];
-        if (!(o.chapters & (1 << (c.num - 1)))) continue;
-        int ry = y + 40 + row * step;
-        RECT rr = R(SX + 8, ry - 3, SW - 16, step - 2);
+        if (!in_ch(o) || sync_tab(o) != g_set_tab) continue;
+        int ry = ry0 + row * step;
+        RECT rr = R(SX + 8, y + TOP + row * step, SW - 16, step - 2);
         if (hover(rr)) fill(rr, C_CARD2, 8);
         text(R(SX + 18, ry, SW - 90, 18), tr(o.label), F_SMALL, C_TEXT, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
         text(R(SX + 18, ry + hint_dy, SW - 90, 16), tr(o.hint), F_SMALL, C_DIM, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
-        draw_toggle(SX + SW - 58, ry + (step < 34 ? 5 : 8), o.value);
+        draw_toggle(SX + SW - 58, y + TOP + row * step + (step - 2 - 22) / 2, o.value);
         click(rr, [i] { Chapter& ch = cur(); ch.sync[i].value = !ch.sync[i].value; speedrun_preset(ch, i); apply_settings(ch); });
         row++;
     }
-    text(R(SX + 18, y + card_h - 26, SW - 36, 20), tr(L"Use the same settings as your friends."), F_SMALL, C_DIM, DT_LEFT | DT_SINGLELINE);
+    if (g_set_tab == TAB_DISPLAY && has_map(c)) {
+        // like "Layout:" for several games at once: a button that cycles through the choices
+        struct MapRow { const wchar_t* label; const wchar_t* hint; bool hz; };
+        static const MapRow MR[] = {
+            { L"Map refresh rate", L"Higher = smoother map, costs a little fps", true },
+            { L"Map resolution", L"Sharpness of the minimap and big map", false },
+        };
+        static const wchar_t* RES_NAME[] = { L"Low", L"Medium", L"High" };
+        for (const MapRow& m : MR) {
+            int ry = ry0 + row * step, by = y + TOP + row * step + (step - 2 - 30) / 2;
+            const int BWID = 150;
+            text(R(SX + 18, ry, SW - BWID - 40, 18), tr(m.label), F_SMALL, C_TEXT, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+            text(R(SX + 18, ry + hint_dy, SW - BWID - 40, 16), tr(m.hint), F_SMALL, C_DIM, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+            std::wstring v = m.hz ? std::to_wstring(MAP_HZ[g_map_hz]) + tr(L" per second")
+                                  : tr(RES_NAME[g_map_res]) + (c.num == 3 ? std::wstring() : L" (" + std::to_wstring(MAP_RES[g_map_res]) + L")");
+            bool hz = m.hz;
+            button(SX + SW - 18 - BWID, by, BWID, 30, v, Btn::Secondary, [hz] {
+                if (hz) { g_map_hz = (g_map_hz + 1) % 3; ini_set(L"Launcher", L"MapHz", std::to_wstring(MAP_HZ[g_map_hz])); }
+                else { g_map_res = (g_map_res + 1) % 3; ini_set(L"Launcher", L"MapRes", std::to_wstring(MAP_RES[g_map_res])); }
+                for (auto& ch : g_ch) if (has_map(ch) && playable(ch) && !inst_ver(ch).empty()) write_mod_settings(ch, g_prof);
+                if (g_running[g_sel]) toast(tr(L"Saved - takes effect next time you start the game."));
+            });
+            row++;
+        }
+    }
+    if (g_set_tab == TAB_DISPLAY) {
+        // start options (1.7.9): like Steam's launch options; empty = the ones set in Steam are used
+        static std::wstring steam_cache[8]; static DWORD steam_at[8] = {};
+        int ci = std::max(0, std::min(7, g_sel));
+        if (!steam_at[ci] || GetTickCount() - steam_at[ci] > 5000) { steam_cache[ci] = steam_launch_options(c); steam_at[ci] = GetTickCount() | 1; }
+        int ry = ry0 + row * step, by = y + TOP + row * step + (step - 2 - 32) / 2;
+        const int LW = 150, BX = SX + 18 + LW;
+        text(R(SX + 18, ry, LW - 8, 18), tr(L"Start options"), F_SMALL, C_TEXT, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+        text(R(SX + 18, ry + hint_dy, LW - 8, 16), tr(L"Like in Steam"), F_SMALL, C_DIM, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+        std::wstring ph = steam_cache[ci].empty() ? tr(L"e.g. -dx11 -ResX=1920 -ResY=1080") : L"Steam: " + steam_cache[ci];
+        textbox(BX, by, SX + SW - 18 - BX, 32, &c.launch_opts, 300, false, ph, F_SMALL);
+        row++;
+    }
+    text(R(SX + 18, y + card_h - 26, SW - 36, 20), g_set_tab == TAB_DISPLAY ? tr(L"These only change your own game.") : tr(L"Use the same settings as your friends."), F_SMALL, C_DIM, DT_LEFT | DT_SINGLELINE);
 
     // folder + mod
     int my = y + keys_h + GAP;
@@ -1829,7 +1945,7 @@ static void set_experimental(bool on) {
     save_app_prefs();
     for (auto& c : g_ch) if (c.experimental) { chapter_load(c); }
     if (!on && cur().experimental) { g_sel = 0; g_page = Page::Chapter; }
-    if (on) toast(tr(L"Experimental chapters are on - pick Chapter 3, 4 or 5 on the left."));
+    if (on) toast(tr(L"Experimental chapters are on - pick Chapter 4 on the left."));
 }
 
 // developer mode (1.7.8): record / play keys appear in the chapter settings and the mod binds them (config devmode=true)
@@ -1912,7 +2028,7 @@ static void draw_app(int h) {
         click(ar, fn);
     };
     row(410, 0, L"Animations", L"Smooth fades and movements. Turn off on very slow PCs.", g_anims, [] { g_anims = !g_anims; save_app_prefs(); });
-    row(462, 1, L"Experimental chapters", L"Try Chapters 3-5: you see each other, but doors, puzzles and items aren't shared.", g_experimental, [] { set_experimental(!g_experimental); });
+    row(462, 1, L"Experimental chapters", L"Try Chapter 4: you see each other, but doors, puzzles and items aren't shared.", g_experimental, [] { set_experimental(!g_experimental); });
     row(514, 2, L"Several games at once", g_multi ? L"Split screen: PLAY starts more game windows." : L"For Nucleus Co-op / split screen: PLAY can start more game windows.", g_multi, [] { g_multi = !g_multi; save_app_prefs(); });
     if (g_multi)       // split screen layout: click cycles (drawn over the row, so it gets the click first)
         button(MX + MW - 330, 514 + 9, 250, 30, tr(L"Layout: ") + tr(split_layout_name(g_split_layout)), Btn::Secondary, [] {
@@ -2739,6 +2855,7 @@ static void launch_now(int idx) {
     if (!write_mod_settings(c, g_prof)) { toast(tr(L"Couldn't save the mod settings - try running the launcher as administrator.")); return; }
     archive_logs(c);
     if (!launch_game(c)) { toast(tr(L"Couldn't start the game.")); return; }
+    start_speedrun_app(c);
     g_starting_ch = idx; g_starting_t0 = GetTickCount64();
     toast(via_steam(c) ? tr(L"Starting Poppy Playtime - Steam may take a few seconds") : tr(L"Starting Poppy Playtime..."));
 }
@@ -2951,6 +3068,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             std::wstring t = clipboard_text();
             if (g_focus.code) t = extract_code(t);
             for (wchar_t ch : t) if (g_focus.value->size() < g_focus.max && ch >= 32) *g_focus.value += g_focus.code ? (wchar_t)towupper(ch) : ch;
+            if (launch_field(g_focus.value)) for (auto& c : g_ch) if (&c.launch_opts == g_focus.value) ini_set(sec_name(c).c_str(), L"LaunchOptions", c.launch_opts);
             InvalidateRect(h, nullptr, FALSE);
             return 0;
         }
@@ -2968,10 +3086,12 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             else if (ch >= 32 && ch != 127 && v.size() < g_focus.max && !(GetKeyState(VK_CONTROL) & 0x8000)) {
                 if (g_focus.code) { if (iswalnum(ch) && ch < 128) v += (wchar_t)towupper(ch); }
                 else if (g_focus.value == &g_new_addr) { if (ch > 32 && ch < 127) v += ch; }   // server address: URL / IP
+                else if (launch_field(g_focus.value)) { if (ch < 0xD800) v += ch; }   // start options: anything typable
                 else if (g_focus.value == &g_friend_edit) { if ((iswalnum(ch) && ch < 128) || ch == L'_' || ch == L'-' || ch == L'#') v += ch; }
                 else if ((iswalnum(ch) && ch < 128) || ch == L'_' || ch == L'-' || ch == L' ') v += ch;
             }
             if (g_focus.value == &g_prof.join_code || g_focus.value == &g_prof.name) save_profile();
+            if (launch_field(g_focus.value)) for (auto& c : g_ch) if (&c.launch_opts == g_focus.value) ini_set(sec_name(c).c_str(), L"LaunchOptions", c.launch_opts);
             g_caret_on = true;
             InvalidateRect(h, nullptr, FALSE);
             return 0;
@@ -3242,6 +3362,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
     g_experimental = ini_get(L"Launcher", L"Experimental", L"0") == L"1";
     g_multi = ini_get(L"Launcher", L"Multi", L"0") == L"1";
     g_split_layout = std::max(0, std::min(SPLIT_LAYOUTS - 1, _wtoi(ini_get(L"Launcher", L"SplitLayout", L"1").c_str())));
+    g_set_tab = std::max(0, std::min(SYNC_TABS - 1, _wtoi(ini_get(L"Launcher", L"SettingsTab", L"0").c_str())));
     g_split_on = g_multi && g_split_layout > 0;
     g_coop_always = ini_get(L"Launcher", L"CoopAlways", L"0") == L"1";
     g_autoupd = ini_get(L"Launcher", L"AutoUpdate", L"1") != L"0";
@@ -3322,6 +3443,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
         if (pg == L"news") g_page = Page::News;
         else if (pg == L"friends") { g_page = Page::Friends; friends_refresh(); g_friends_on = 1; friends_net_sync(true); }
         else if (pg == L"servers") g_page = Page::Servers;
+        else if (pg == L"settings") { g_sel = std::max(0, std::min((int)g_ch.size() - 1, _wtoi(env(L"POPPYCOOP_LAUNCHER_CH").c_str()) - 1)); g_page = Page::Settings; }
     }
     ShowWindow(g_wnd, show);
     UpdateWindow(g_wnd);

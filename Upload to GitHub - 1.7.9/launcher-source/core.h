@@ -38,8 +38,13 @@ enum {
     RES_KEYBINDS = 106, RES_JSB = 107, RES_UEHELPERS = 108, RES_NET = 109, RES_MAIN = 110, RES_WORLD = 111,
     RES_COLORS = 112, RES_ENABLED = 113, RES_EXTRA = 114,
     // Chapter 5 (Unreal 5.6, MushyMeow): its own script, a newer UE4SS + proxy + settings, and AOB signatures
-    RES_CH5 = 115, RES_UE4SS_56 = 116, RES_UE4SS_INI_56 = 117, RES_DWMAPI_56 = 118, RES_SIG_FIRST = 119
+    RES_CH5 = 115, RES_UE4SS_56 = 116, RES_UE4SS_INI_56 = 117, RES_DWMAPI_56 = 118, RES_SIG_FIRST = 119,   // 119-123 signatures
+    RES_CH3 = 124,      // Chapter 3 world sync script (coop_ch3.lua)
+    RES_MAP3 = 125,     // Chapter 3 map picture (coop_map3.lua: baked colour maps, explored floor plan as fallback)
+    RES_FIG3 = 126      // Chapter 3 friend figure (coop_fig3.lua: Chapter-2-style toy figure with the GrabPack)
+    // 130+: Chapter 3 baked map pictures (mod/maps3, listed by build.sh in build/maps3_res.h)
 };
+#include "build/maps3_res.h"
 
 static bool load_res(int id, const void** data, DWORD* size) {
     HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10));
@@ -166,13 +171,14 @@ struct Chapter {
     const wchar_t* appid;
     const wchar_t* ini_key;        // GameDir / GameDir2 (kept from Launcher 2)
     bool needs_ue5;                // Chapter 1: only v1.3 (Unreal Engine 5) is supported
-    bool experimental = false;     // Chapters 3-5: playable only with "Experimental chapters" on (players/teleport/ping/chat)
+    bool experimental = false;     // shows "Experimental" / needs the "Experimental chapters" switch while it has no badge (1.7.9: Chapter 3 is a beta)
     std::wstring dir;              // WindowsNoEditor folder
     DirState state = DirState::None;
     int detect = -1;               // Found as int: -1 = not searched (folder came from launcher.ini)
     std::wstring found_where;      // where the automatic search found it
     std::vector<KeyBind> keys;
     std::vector<SyncOpt> sync;
+    std::wstring launch_opts;      // 1.7.9: own start options (chapter settings); empty = the ones set in Steam
 };
 
 static std::vector<KeyBind> default_keys() {
@@ -184,7 +190,6 @@ static std::vector<KeyBind> default_keys() {
         { L"ping", L"Ping a spot for everyone", L"T", L"" },
         { L"status", L"Show fps / ping / players", L"F11", L"" },   // F10 opens the UE4SS console
         { L"chat", L"Chat menu", L"Y", L"" },
-        { L"flashlight", L"Flashlight (Chapter 1)", L"F", L"" },
         { L"minimap", L"Show / hide minimap", L"N", L"" },
         { L"bigmap", L"Open / close the big map", L"M", L"" },
     };
@@ -193,28 +198,44 @@ static std::vector<KeyBind> default_keys() {
 static std::vector<SyncOpt> default_sync() {
     return {
         { L"speedrun", L"Speedrun mode", L"Only what a run needs (doors, inventory, hands), max fps", 1, false },
-        { L"sync_activations", L"Doors, switches & puzzles", L"Doors, power, levers, puzzle parts", 19, true },
-        { L"sync_destroy", L"Picked-up items", L"Gone for everyone once picked up", 3, true },
-        { L"sync_inventory", L"Shared inventory", L"One team inventory for keys & items", 19, true },
-        { L"sync_hands", L"Shared GrabPack hands", L"A new hand goes to everyone", 3, true },
+        { L"sync_activations", L"Doors, switches & puzzles", L"Doors, power, levers, puzzle parts", 23, true },
+        { L"sync_destroy", L"Picked-up items", L"Gone for everyone once picked up", 7, true },
+        { L"sync_inventory", L"Shared inventory", L"One team inventory for keys & items", 23, true },
+        { L"sync_hands", L"Shared GrabPack hands", L"A new hand goes to everyone", 7, true },
         { L"sync_physics", L"Pullable objects", L"Boxes, barrels, chairs move for all", 3, true },
         { L"bg_levels", L"Keep friends' areas loaded", L"Off = safer: their enemies can't reach you", 3, false },
         { L"sync_minigames", L"Minigames", L"Musical Memory, Whack-a-Wuggy", 2, true },
         { L"auto_follow", L"Follow out of chases", L"Friend escaped a chase you're in: go to them", 2, true },
-        { L"respawn_at_friend", L"Respawn at a friend", L"After dying you are teleported to a friend", 3, false },
+        { L"respawn_at_friend", L"Respawn at a friend", L"After dying you are teleported to a friend", 7, false },
         { L"boost", L"Solid friends", L"You can't walk through friends and can stand on their head", 2, true },
-        { L"fps60", L"Limit to 60 fps", L"Smoother on weaker PCs, less heat", 31, false },
-        { L"low_gfx", L"Performance mode", L"Lower shadows and effects for more fps on weak PCs (switching it off restores them)", 31, false },
-        { L"hard_mode", L"Harder enemies", L"Enemies get faster with every extra player", 3, false },
+        { L"low_gfx", L"Performance mode", L"Fewer shadows and effects = more fps on weak PCs", 31, false },
+        { L"hard_mode", L"Harder enemies", L"Enemies get faster with every extra player", 7, false },
         { L"sync_huggy", L"Shared monsters (experimental)", L"Huggy, Mommy & co. chase the same player for all", 3, false },
         { L"popups", L"On-screen messages", L"Joined / died / teleport messages", 31, true },
-        { L"minimap", L"Minimap", L"Map + friends top right, big map on its own key", 3, false },
-        { L"exp_world", L"Try world sync", L"Doors, items, puzzles - may not work or crash", 12, false },
+        { L"minimap", L"Map", L"Minimap and big map. Off = no map at all", 7, true },
+        { L"exp_world", L"Try world sync", L"Doors, items, puzzles - may not work or crash", 8, false },   // 1.7.9: not CH3 (own sync module)
     };
 }
 
+// 1.7.9: the chapter settings show the room options on tabs
+enum { TAB_WORLD, TAB_PLAYERS, TAB_DISPLAY, SYNC_TABS };
+static int sync_tab(const SyncOpt& o) {
+    std::wstring id = o.id;
+    for (const wchar_t* t : { L"speedrun", L"auto_follow", L"respawn_at_friend", L"boost", L"hard_mode" }) if (id == t) return TAB_PLAYERS;
+    for (const wchar_t* t : { L"low_gfx", L"popups", L"minimap" }) if (id == t) return TAB_DISPLAY;
+    return TAB_WORLD;
+}
+// map options (1.7.9, every chapter with the map): pictures per second and picture size (config map_hz / map_res)
+static const int MAP_HZ[] = { 15, 30, 60 }, MAP_RES[] = { 512, 1024, 2048 };
+static int g_map_hz = 0, g_map_res = 1;        // index into MAP_HZ / MAP_RES (default 15 / s, 1024 px)
+static void map_prefs_load() {
+    int hz = _wtoi(ini_get(L"Launcher", L"MapHz", L"15").c_str()), res = _wtoi(ini_get(L"Launcher", L"MapRes", L"1024").c_str());
+    for (int i = 0; i < 3; i++) { if (MAP_HZ[i] == hz) g_map_hz = i; if (MAP_RES[i] == res) g_map_res = i; }
+}
+static bool has_map(const Chapter& c) { return c.num >= 1 && c.num <= 3; }   // 1.7.9: Chapter 3 too
+
 static std::vector<Chapter> g_ch;
-static bool g_experimental = false;   // Launcher settings: "Experimental chapters" (Chapters 3-5)
+static bool g_experimental = false;   // Launcher settings: "Experimental chapters" (Chapter 4; 3 and 5 are betas)
 static bool g_multi = false;          // Launcher settings: "Several games at once" (Nucleus Co-op / split screen)
 
 static void chapters_init() {
@@ -225,13 +246,18 @@ static void chapters_init() {
         L"Explore the Game Station together. Doors, keys and items, power, checkpoints, pullable objects and loaded areas are shared - and Musical Memory and Whack-a-Wuggy are played together.",
         L"Playtime_Prototype4.exe", L"Playtime_Prototype4", L"Playtime_Prototype4-Win64-Shipping.exe", L"Poppy Playtime Chapter 2", L"1817490", L"GameDir2", false });
     static const wchar_t* EXP_BLURB = L"Experimental: you see each other, can teleport, ping and chat. Doors, puzzles and items are NOT shared yet, and the game may crash.";
-    g_ch.push_back({ 3, L"Deep Sleep", nullptr, EXP_BLURB, L"", L"", L"", L"Poppy Playtime Chapter 3", L"2555190", L"GameDir3", false, true });
+    // 1.7.9: Chapter 3 is a beta (no "Experimental chapters" switch needed); its folder is still found by search
+    g_ch.push_back({ 3, L"Deep Sleep", L"BETA",
+        L"Beta: you see each other with GrabPack hands, with minimap, teleport, ping and chat. Doors, levers, hand scanners, power, story progress, items and checkpoints are shared. Some puzzles aren't yet.",
+        L"", L"", L"", L"Poppy Playtime Chapter 3", L"2555190", L"GameDir3", false, false });
     g_ch.push_back({ 4, L"Safe Haven", nullptr, EXP_BLURB, L"", L"", L"", L"Poppy Playtime Chapter 4", L"3008670", L"GameDir4", false, true });
     g_ch.push_back({ 5, L"Broken Things", L"BETA",
         L"Beta: you see each other, and levers, valves, hand scanners, doors, picked-up items and story progress are shared. Some puzzles and chases aren't yet.", L"", L"", L"", L"Poppy Playtime Chapter 5", L"", L"GameDir5", false, true });
 }
 
 static bool playable(const Chapter& c) { return c.badge != nullptr || (c.experimental && g_experimental); }
+// Chapters 3-5: exe / project names aren't known in advance - found in the game folder (find_proj)
+static bool by_folder(const Chapter& c) { return c.num >= 3; }
 static const wchar_t* badge_of(const Chapter& c) { return c.badge ? c.badge : (c.experimental && g_experimental ? L"TEST" : nullptr); }
 static std::wstring sec_name(const Chapter& c) { return L"Chapter" + std::to_wstring(c.num); }
 static std::wstring bin_dir(const Chapter& c) { return c.dir + L"\\" + c.proj + L"\\Binaries\\Win64"; }
@@ -280,9 +306,9 @@ static bool find_proj(const std::wstring& dir, std::wstring& proj, std::wstring&
     else exe = proj + L"\\Binaries\\Win64\\" + proj + L"-Win64-Shipping.exe";
     return true;
 }
-// fills exe / project / process name of an experimental chapter from its folder
+// fills exe / project / process name of a Chapter 3-5 from its folder
 static void bind_dir(Chapter& c) {
-    if (!c.experimental) return;
+    if (!by_folder(c)) return;
     std::wstring pj, ex;
     if (find_proj(c.dir, pj, ex)) { c.proj = pj; c.exe = ex; c.shipping = pj + L"-Win64-Shipping.exe"; }
     else { c.proj.clear(); c.exe.clear(); c.shipping.clear(); }
@@ -292,7 +318,7 @@ static void bind_dir(Chapter& c) {
 static std::wstring normalize_dir(const Chapter& c, std::wstring p) {
     p = strip_slash(p);
     if (p.empty()) return p;
-    if (c.experimental) {
+    if (by_folder(c)) {
         std::wstring pj, ex, up = p;
         for (const wchar_t* sub : { L"", L"\\Windows", L"\\WindowsNoEditor" }) if (find_proj(p + sub, pj, ex)) return p + sub;
         for (int i = 0; i < 4 && !up.empty(); i++) { up = parent(up); if (!up.empty() && find_proj(up, pj, ex)) return up; }
@@ -310,7 +336,7 @@ static std::wstring normalize_dir(const Chapter& c, std::wstring p) {
 
 static DirState check_dir(const Chapter& c, const std::wstring& dir) {
     if (dir.empty()) return DirState::None;
-    if (c.experimental) { std::wstring pj, ex; return find_proj(dir, pj, ex) ? DirState::Ok : DirState::NotFound; }
+    if (by_folder(c)) { std::wstring pj, ex; return find_proj(dir, pj, ex) ? DirState::Ok : DirState::NotFound; }
     if (!file_exists(dir + L"\\" + c.exe)) return DirState::NotFound;
     if (!c.needs_ue5) return DirState::Ok;
     std::wstring v = product_version(dir + L"\\" + c.proj + L"\\Binaries\\Win64\\" + c.shipping);
@@ -448,6 +474,7 @@ static void fix_map_keys(Chapter& c) {
 
 static void chapter_load(Chapter& c) {
     dev_mode_load();
+    map_prefs_load();
     c.keys = default_keys();
     c.sync = default_sync();
     if (!playable(c)) return;
@@ -479,6 +506,7 @@ static void chapter_load(Chapter& c) {
         if (k.value == L"F10") k.value = std::wstring(k.id) == L"status" ? L"F11" : k.def;   // F10 opens the game console
     }
     fix_map_keys(c);
+    c.launch_opts = ini_get(s.c_str(), L"LaunchOptions");
     for (auto& o : c.sync) {
         std::wstring v = ini_get(s.c_str(), o.id);
         if (!v.empty()) o.value = v != L"0" && lower(v) != L"false";
@@ -489,6 +517,7 @@ static void chapter_save_settings(const Chapter& c) {
     std::wstring s = sec_name(c);
     for (auto& k : c.keys) { ini_set(s.c_str(), (std::wstring(L"key_") + k.id).c_str(), k.value); ini_set(L"Keys", k.id, k.value); }
     for (auto& o : c.sync) ini_set(s.c_str(), o.id, o.value ? L"1" : L"0");
+    ini_set(s.c_str(), L"LaunchOptions", c.launch_opts);
 }
 
 // ------------------------------------------------------------------ install state
@@ -497,6 +526,8 @@ static std::wstring installed_version(const Chapter& c) {
     if (c.dir.empty() || !read_file(mod_dir(c) + L"\\version.txt", v)) return L"";
     if (!file_exists(bin_dir(c) + L"\\dwmapi.dll") || !file_exists(bin_dir(c) + L"\\ue4ss\\UE4SS.dll")
         || !file_exists(mod_dir(c) + L"\\Scripts\\main.lua")) return L"";
+    if (c.num == 3 && !file_exists(mod_dir(c) + L"\\maps3\\index.txt")) return L"";   // 1.8.0: map pictures missing
+
     return trim(wide(v));
 }
 static bool up_to_date(const Chapter& c) { return installed_version(c) == MOD_VERSION; }
@@ -518,9 +549,15 @@ static std::vector<InstallItem> install_items(const Chapter& c) {
         { L"ue4ss\\Mods\\PoppyCoop\\Scripts\\coop_world.lua", RES_WORLD, false },
         { L"ue4ss\\Mods\\PoppyCoop\\Scripts\\coop_extra.lua", RES_EXTRA, false },
         { L"ue4ss\\Mods\\PoppyCoop\\Scripts\\coop_ch5.lua", RES_CH5, false },      // (does nothing outside Chapter 5)
+        { L"ue4ss\\Mods\\PoppyCoop\\Scripts\\coop_ch3.lua", RES_CH3, false },      // (does nothing outside Chapter 3)
+        { L"ue4ss\\Mods\\PoppyCoop\\Scripts\\coop_map3.lua", RES_MAP3, false },    // (does nothing outside Chapter 3)
+        { L"ue4ss\\Mods\\PoppyCoop\\Scripts\\coop_fig3.lua", RES_FIG3, false },    // (does nothing outside Chapter 3)
         { L"ue4ss\\Mods\\PoppyCoop\\colors.txt", RES_COLORS, false },
         { L"ue4ss\\Mods\\PoppyCoop\\enabled.txt", RES_ENABLED, false },
     };
+    if (c.num == 3)       // 1.8.0: the baked colour maps of the Chapter 3 areas
+        for (int i = 0; MAPS3_FILES[i].name; i++)
+            v.push_back({ std::wstring(L"ue4ss\\Mods\\PoppyCoop\\maps3\\") + MAPS3_FILES[i].name, MAPS3_FILES[i].res, false });
     if (ue56) {
         // UE4SS can't find these engine functions in Chapter 5 by itself (same order as the resources 119-123;
         // the "_" one is a spare FText pattern UE4SS ignores)
@@ -583,6 +620,7 @@ static bool write_mod_settings(const Chapter& c, const Profile& p) {
     cfg += L"room=" + room_for(p) + L"\ncolor=" + p.color + L"\nautostart_helper=true\nsend_hz=20\n";
     cfg += L"chapter=" + std::to_wstring(c.num) + L"\ntag=" + player_tag() + L"\n";        // Chapters 3+: the mod can't tell them apart by exe name
     cfg += std::wstring(L"devmode=") + (g_dev ? L"true" : L"false") + L"\n";      // 1.7.8: record / play keys
+    if (has_map(c)) cfg += L"map_hz=" + std::to_wstring(MAP_HZ[g_map_hz]) + L"\nmap_res=" + std::to_wstring(MAP_RES[g_map_res]) + L"\n";
     for (auto& o : c.sync) if (o.chapters & (1 << (c.num - 1))) cfg += std::wstring(o.id) + L"=" + (o.value ? L"true" : L"false") + L"\n";
     std::wstring kb = L"# PoppyCoop keys - set in the launcher (chapter settings). F8/F9 are left free for other mods.\n";
     for (auto& k : c.keys) kb += std::wstring(k.id) + L"=" + k.value + L"\n";
@@ -678,6 +716,91 @@ static void write_launch_mark(const Chapter& c) {
     WriteFile(f, v.data(), (DWORD)v.size(), &w, nullptr);
     CloseHandle(f);
 }
+// ------------------------------------------------------------------ start options (1.7.9)
+// Steam only applies a game's launch options when Steam starts it (steam://rungameid). The launcher has to start
+// the exe itself for downpatched versions (steamapps\content\...), Chapters 3-5 and extra split-screen windows,
+// so it reads the options from Steam's localconfig.vdf and applies them itself.
+static std::wstring steam_launch_options(const Chapter& c) {
+    if (!c.appid || !*c.appid) return L"";
+    std::wstring best; FILETIME best_t = {};
+    for (auto& root : steam_roots()) {
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW((root + L"\\userdata\\*").c_str(), &fd);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.') continue;
+            std::wstring f = root + L"\\userdata\\" + fd.cFileName + L"\\config\\localconfig.vdf";
+            WIN32_FILE_ATTRIBUTE_DATA a;
+            std::string vdf;
+            if (!GetFileAttributesExW(f.c_str(), GetFileExInfoStandard, &a) || !read_file(f, vdf)) continue;
+            if (!best.empty() && CompareFileTime(&a.ftLastWriteTime, &best_t) <= 0) continue;   // newest account wins
+            size_t apps = vdf.find("\"apps\"");
+            std::string key = "\"" + utf8(c.appid) + "\"";
+            size_t p = apps == std::string::npos ? apps : vdf.find(key, apps);
+            if (p == std::string::npos) continue;
+            size_t open = vdf.find('{', p);
+            if (open == std::string::npos) continue;
+            int depth = 0; size_t end = open;
+            for (; end < vdf.size(); end++) { if (vdf[end] == '{') depth++; else if (vdf[end] == '}' && --depth == 0) break; }
+            size_t lo = vdf.find("\"LaunchOptions\"", open);
+            if (lo == std::string::npos || lo > end) continue;
+            size_t q = vdf.find('"', lo + 15);
+            if (q == std::string::npos) continue;
+            std::string v;
+            for (size_t i = q + 1; i < vdf.size() && vdf[i] != '"'; i++) { if (vdf[i] == '\\' && i + 1 < vdf.size()) i++; v += vdf[i]; }
+            best = wide(v); best_t = a.ftLastWriteTime;
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    return trim(best);
+}
+// the options that apply: the launcher's own field, else Steam's
+static std::wstring launch_options(const Chapter& c) { return !trim(c.launch_opts).empty() ? trim(c.launch_opts) : steam_launch_options(c); }
+// Steam syntax: "VAR=1 OTHER=2 %command% -arg1 -arg2" (or just "-arg1 -arg2"). Words before %command% that are
+// VAR=value become environment variables of the game; programs there (gamemoderun, mangohud) can't be run from
+// inside the game's Windows / Proton side and are skipped.
+struct LaunchOpts { std::wstring args; std::vector<std::pair<std::wstring, std::wstring>> env; };
+static LaunchOpts parse_launch_options(const std::wstring& s) {
+    std::vector<std::wstring> words;
+    std::wstring w; bool q = false, any = false;
+    for (wchar_t ch : s) {
+        if (ch == L'"') { q = !q; any = true; continue; }
+        if (!q && iswspace(ch)) { if (any || !w.empty()) words.push_back(w); w.clear(); any = false; continue; }
+        w += ch;
+    }
+    if (any || !w.empty()) words.push_back(w);
+    LaunchOpts r;
+    bool has_cmd = false;
+    for (auto& x : words) if (x == L"%command%") has_cmd = true;
+    bool after = !has_cmd;
+    for (auto& x : words) {
+        if (x == L"%command%") { after = true; continue; }
+        if (!after) {
+            size_t eq = x.find(L'=');
+            if (eq != std::wstring::npos && eq > 0) r.env.push_back({ x.substr(0, eq), x.substr(eq + 1) });
+            continue;
+        }
+        r.args += L" " + (x.find(L' ') != std::wstring::npos ? L"\"" + x + L"\"" : x);
+    }
+    return r;
+}
+
+// sets the variables for the game start and puts the launcher's own values back afterwards (RAII)
+struct EnvScope {
+    std::vector<std::pair<std::wstring, std::pair<bool, std::wstring>>> old;
+    explicit EnvScope(const std::vector<std::pair<std::wstring, std::wstring>>& vars) {
+        for (auto& v : vars) {
+            wchar_t buf[4096];
+            DWORD n = GetEnvironmentVariableW(v.first.c_str(), buf, 4096);
+            old.push_back({ v.first, { n > 0 && n < 4096, n > 0 && n < 4096 ? std::wstring(buf, n) : L"" } });
+            SetEnvironmentVariableW(v.first.c_str(), v.second.c_str());
+        }
+    }
+    ~EnvScope() { for (auto it = old.rbegin(); it != old.rend(); ++it) SetEnvironmentVariableW(it->first.c_str(), it->second.first ? it->second.second.c_str() : nullptr); }
+    EnvScope(const EnvScope&) = delete;
+    EnvScope& operator=(const EnvScope&) = delete;
+};
+
 // Split screen ("Several games at once" + a layout): the games start windowed (-windowed); the launcher then
 // places each window in its part of the screen and keeps it there (splitscreen.h). g_game_pid: window -> process.
 static bool g_split_on = false;
@@ -686,10 +809,12 @@ static std::wstring split_args() { return g_split_on ? L" -windowed" : L""; }
 static bool launch_game(const Chapter& c, int window = 0, const std::wstring& name = L"", const std::wstring& color = L"", const std::wstring& room = L"") {
     if (window == 0) keep_previous_log(c);        // (more windows of one game share the log: only the first)
     write_launch_mark(c);
-    if (window > 0 || c.experimental || !*c.appid) {
+    if (window > 0 || by_folder(c) || !*c.appid) {
         std::wstring exe = c.dir + L"\\" + c.exe;
-        std::wstring cmd = L"\"" + exe + L"\"" + split_args();
-        std::pair<const wchar_t*, std::wstring> envs[] = { { L"POPPYCOOP_NAME", name }, { L"POPPYCOOP_COLOR", color },
+        LaunchOpts lo = parse_launch_options(launch_options(c));
+        std::wstring cmd = L"\"" + exe + L"\"" + split_args() + lo.args;
+        EnvScope env_scope(lo.env);
+        std::pair<const wchar_t*, std::wstring> envs[] = { { L"POPPYCOOP_LAUNCHED", L"1" }, { L"POPPYCOOP_NAME", name }, { L"POPPYCOOP_COLOR", color },
             { L"POPPYCOOP_ROOM", room }, { L"POPPYCOOP_INSTANCE", window > 0 ? std::to_wstring(window) : L"" } };
         for (auto& e : envs) SetEnvironmentVariableW(e.first, e.second.empty() ? nullptr : e.second.c_str());
         STARTUPINFOW si = { sizeof(si) };
@@ -702,15 +827,22 @@ static bool launch_game(const Chapter& c, int window = 0, const std::wstring& na
         return true;
     }
     if (via_steam(c)) {
-        std::wstring url = g_split_on ? std::wstring(L"steam://run/") + c.appid + L"//-windowed/" : std::wstring(L"steam://rungameid/") + c.appid;
+        // Steam adds the launch options set in Steam itself; the launcher's own field goes on top (arguments only)
+        std::wstring own = parse_launch_options(trim(c.launch_opts)).args;
+        std::wstring extra = trim(split_args() + own);
+        std::wstring url = !extra.empty() ? std::wstring(L"steam://run/") + c.appid + L"//" + extra + L"/" : std::wstring(L"steam://rungameid/") + c.appid;
         g_game_pid[0] = 0;                        // started by Steam: the window keeper finds it
         return (INT_PTR)ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL) > 32;
     }
     std::wstring exe = c.dir + L"\\" + c.exe;
-    std::wstring cmd = L"\"" + exe + L"\"" + split_args();
+    LaunchOpts lo = parse_launch_options(launch_options(c));
+    std::wstring cmd = L"\"" + exe + L"\"" + split_args() + lo.args;
+    lo.env.push_back({ L"POPPYCOOP_LAUNCHED", L"1" });   // the mod: started by the launcher (not by Steam later)
+    EnvScope env_scope(lo.env);
     STARTUPINFOW si = { sizeof(si) };
     PROCESS_INFORMATION pi = {};
-    if (!CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, c.dir.c_str(), &si, &pi)) return false;
+    BOOL ok = CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, c.dir.c_str(), &si, &pi);
+    if (!ok) return false;
     g_game_pid[0] = pi.dwProcessId;
     CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
     return true;

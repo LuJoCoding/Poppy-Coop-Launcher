@@ -1,0 +1,552 @@
+-- PoppyCoop: the friends' figure in Chapter 3 (Deep Sleep).
+--
+-- Chapter 2 shows friends as the game's own "TrainingDummy" (a toy-plastic mannequin in the player's colour with
+-- the GrabPack: backpack, a launcher on each forearm, the real hands upright in front of them). Chapter 3 ships no
+-- humanoid rig at all (only monsters and the first-person arms), so this builds the same look from what every
+-- chapter has loaded: the engine's sphere / cylinder / cube (/Engine/BasicShapes, painted with the player colour
+-- through BasicShapeMaterial's "Color"), the GrabPack launcher mesh of the player's own pawn (SM_GrabPack_Classic,
+-- "Left Gun Mesh"), and the player's own GrabPack hand meshes (SK_LeftHand / SK_RightHand) at a real hand size.
+--
+--   * rounded body: capsule limbs (cylinders with sphere joints), a rounded torso (elliptic cylinder + domed chest),
+--     round head; CH2 proportions (177 cm, shoulders 46 cm, hands ~19 cm).
+--   * every engine call from Lua costs ~55 us (argument marshalling), so rigid groups hang on invisible root actors
+--     and only the roots are moved: the trunk (pelvis .. head + backpack, 11 parts), each forearm (elbow, forearm,
+--     launcher), each shin (knee, shin). Legs and arms are posed with two-bone IK (walk / run cycle, crouch, jump
+--     tuck, lying prone when dead): 13 engine calls per moving figure and frame, none when nothing moved (pose key).
+--   * arms hold the GrabPack like the Chapter 2 dummy: upper arms down, forearms forward, following the look pitch.
+--   * launched hands fly out to the position the friend's game sends ("L=x,y,z" / "R=x,y,z" state tokens, written
+--     by this file from the local WiredHand actors) on a thin cable, palm first, and come back.
+--
+-- UE 5.1 + UE4SS 3.0.1: pcall does NOT catch UE4SS's own errors (wrong argument count / type, method on a null
+-- object end the whole Lua callback), so every engine call has its exact parameter count (game PDB) and every object
+-- is IsValid-checked. No animation calls (the mod's tick runs inside an actor tick in Chapter 3), no asset loads.
+-- Tunables (P.Fig3.T, dev exec) apply to figures spawned afterwards (hand: also live).
+local P = _G.PoppyCoop
+if not P or P.CHAPTER ~= 3 then return nil end
+local Game, log, valid, try = P.Game, P.log, P.valid, P.try
+local UEHelpers = require("UEHelpers")
+local Cfg = P.Config or {}
+
+local F = { on = Cfg.ch3_figure ~= false and Cfg.ch3_figure ~= "false" }
+P.Fig3 = F
+
+local T = {
+    hand = 0.32,        -- GrabPack hand mesh scale: ~19 cm wrist to finger tip (first person uses 0.1 at the camera)
+    gun = 0.65,         -- launcher mesh scale (SM_GrabPack_Classic is 39 cm long at 1.0)
+    gun_at = 0.75,      -- launcher centre along the forearm (0 elbow .. 1 wrist)
+    gun_up = 1.5,       -- launcher centre above the forearm axis (cm)
+    wrist = 5,          -- hand wrist in front of the forearm end (cm)
+    cable = 2.2,        -- launch cable thickness (cm)
+    uarm = 38,          -- upper arm forward from straight down (degrees): elbows at chest height like the CH2 dummy
+}
+F.T = T
+
+local A = {
+    sphere = "/Engine/BasicShapes/Sphere.Sphere", cyl = "/Engine/BasicShapes/Cylinder.Cylinder",
+    cube = "/Engine/BasicShapes/Cube.Cube", mat = "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial",
+    gun = "/Game/World/Geometry/Characters/PlayerCharacter/SM_GrabPack_Classic.SM_GrabPack_Classic",
+    sma = "/Script/Engine.StaticMeshActor", ska = "/Script/Engine.SkeletalMeshActor",
+    -- (final test 2026-11-29) BasicShapes/Sphere is NOT always loaded: after an area change (GPZ, Dome) it was gone
+    -- and every ball part (head, pelvis, chest, joints, feet) spawned without a mesh. The engine's own sphere
+    -- (radius 160 instead of 50) is always loaded: used instead, scaled by SPH2 (no LoadAsset: crashes in CH3)
+    sphere2 = "/Engine/EngineMeshes/Sphere.Sphere",
+}
+local SPH2 = 320                                -- cm per scale unit of the EngineMeshes sphere (BasicShapes: 100)
+local COL = { pack = { 0.045, 0.045, 0.05 }, tank = { 0.62, 0.035, 0.03 }, band = { 1.0, 0.70, 0.04 },
+              hose = { 0.025, 0.025, 0.028 }, cable = { 0.02, 0.02, 0.02 }, gun = { 1.0, 0.72, 0.05 } }
+
+local HIP = -2                                  -- hip pivot height (capsule frame: floor = -88)
+local LEG, UARM, FARM = 39, 27, 25              -- thigh = shin; upper arm; forearm (cm)
+-- the trunk: { name, shape, size x y z, centre x y z (standing, capsule frame), lying along y?, colour key }
+local TRUNK = {
+    { "pelvis", "s", 22, 33, 21, 0, 0, 4 },
+    { "waist", "c", 20, 27, 18, 0, 0, 17 },
+    { "torso", "c", 24, 37, 28, 0, 0, 33 },
+    { "chest", "s", 25, 41, 21, 0, 0, 46 },
+    { "shoulderL", "s", 14, 14, 14, 0, -21, 46 },
+    { "shoulderR", "s", 14, 14, 14, 0, 21, 46 },
+    { "neck", "c", 9.5, 9.5, 12, 0, 0, 58 },
+    { "head", "s", 26, 26, 27, 0, 0, 76 },
+    { "plate", "b", 6, 27, 31, -14, 0, 33, false, "pack" },
+    { "tank", "c", 16, 16, 34, -22, 0, 39, true, "tank" },
+    { "band", "c", 17.6, 17.6, 9, -22, 0, 39, true, "band" },
+}
+-- single parts posed one by one: { name, shape, size x, y (cylinders: length from the pose), colour key, no shadow }
+local LIMBS = {
+    { "thighL", "c", 14, 14 }, { "thighR", "c", 14, 14 }, { "footL", "s", 25, 12, 10 }, { "footR", "s", 25, 12, 10 },
+    { "cableL", "c", T.cable, T.cable, "cable", true }, { "cableR", "c", T.cable, T.cable, "cable", true },
+}
+-- rigid groups on a root at the joint: { name, shape, size x y z, position x y z in the root's frame, rotator p y r }
+--   forearm root: at the elbow, X along the forearm, Z = "up" across it;  shin root: at the knee, Z up the shin
+--   arm root: at the shoulder; the whole arm (upper arm, elbow, forearm, launcher; the hand while it rests) in the
+--   Chapter 2 holding pose, turned up / down with the look pitch
+local ARM_OUT = 6                               -- elbow / forearm this much further out than the shoulder (cm)
+local function arm_elbow()                      -- elbow in the arm root's frame (x forward, z up), right side
+    local th = math.rad(T.uarm)
+    return UARM * math.sin(th), -UARM * math.cos(th)
+end
+local function arm_group(side)
+    local sg = side == "R" and 1 or -1
+    local ex, ez = arm_elbow()
+    return {
+        { "uarm" .. side, "c", 10.5, 10.5, UARM, ex / 2, ARM_OUT * sg / 2, ez / 2, math.deg(math.atan(-ex, ez)), 0, 0 },
+        { "elbow" .. side, "s", 11.5, 11.5, 11.5, ex, ARM_OUT * sg, ez, 0, 0, 0 },
+        { "farm" .. side, "c", 9.5, 9.5, FARM, ex + FARM / 2, ARM_OUT * sg, ez, -90, 0, 0 },
+    }
+end
+local SHIN = { { "knee", "s", 13.5, 13.5, 13.5, 0, 0, 0, 0, 0, 0 }, { "shin", "c", 12, 12, LEG, 0, 0, -LEG / 2, 0, 0, 0 } }
+
+local function obj(path)
+    local o = StaticFindObject(path)
+    if o and o:IsValid() then return o end
+    return nil
+end
+local function fullpath(o)
+    local n = try(function() return o:GetFullName() end)
+    return n and n:match("^%S+ (.+)$")
+end
+
+-- everything needed is loaded (engine shapes always are; checked at most twice a second)
+F.ready_at = -10
+function F.ready()
+    if not F.on then return false end
+    if F.ok then return true end
+    local t = P.game_time()
+    if t - F.ready_at < 0.5 then return false end
+    F.ready_at = t
+    F.ok = (obj(A.sphere) or obj(A.sphere2)) ~= nil and obj(A.cyl) ~= nil and obj(A.cube) ~= nil and obj(A.mat) ~= nil and obj(A.sma) ~= nil
+    return F.ok
+end
+
+local function tint(comp, rgb)
+    local base = obj(A.mat)
+    if not base then return end
+    local mid = comp:CreateDynamicMaterialInstance(0, base, FName("None"))
+    if mid and mid:IsValid() then
+        mid:SetVectorParameterValue(FName("Color"), { R = rgb[1], G = rgb[2], B = rgb[3], A = 1.0 })
+    end
+end
+
+local function spawn_sm(world, mesh, x, y, z, rgb, noshadow)
+    local cls = obj(A.sma)
+    if not cls then return nil end
+    local a = world:SpawnActor(cls, { X = x, Y = y, Z = z }, { Pitch = 0, Yaw = 0, Roll = 0 })
+    if not (a and a:IsValid()) then return nil end
+    a:SetActorEnableCollision(false)
+    local c = a.StaticMeshComponent
+    if not (c and c:IsValid()) then a:K2_DestroyActor(); return nil end
+    c:SetMobility(2)
+    if mesh then c:SetStaticMesh(mesh) end
+    c:SetCollisionEnabled(0)
+    c:SetCastShadow(not noshadow)
+    if rgb then tint(c, rgb) end
+    return a
+end
+
+local function add(p, name, a)
+    if not a then return end
+    local i = #p.parts + 1
+    p.parts[i] = a
+    p.paths[i] = fullpath(a)
+    p.f3.idx[name] = i
+end
+local function get(p, name)
+    local i = p.f3.idx[name]
+    local a = i and p.parts[i]
+    if a and a:IsValid() then return a end
+    return nil
+end
+
+-- the local player's GrabPack hands (mesh + the materials its components really use): the friend gets the same
+local function hand_source()
+    local pawn = Game.pawn
+    if not valid(pawn) then return nil end
+    local src = {}
+    for side, n in pairs({ L = "SK_LeftHand", R = "SK_RightHand" }) do
+        local c = pawn[n]
+        if c and c:IsValid() then
+            local m = c:GetSkeletalMeshAsset()
+            if m and m:IsValid() then
+                local mats = {}
+                local k = tonumber(c:GetNumMaterials()) or 0
+                for i = 0, math.min(k, 8) - 1 do
+                    local mt = c:GetMaterial(i)
+                    mats[i + 1] = (mt and mt:IsValid()) and mt or false
+                end
+                src[side] = { mesh = m, mats = mats }
+            end
+        end
+    end
+    if src.L and not src.R then src.R = src.L end
+    if src.R and not src.L then src.L = src.R end
+    return src.L and src or nil
+end
+
+local function spawn_hands(p)
+    local f = p.f3
+    f.hand_tries = (f.hand_tries or 0) + 1
+    local world = UEHelpers.GetWorld()
+    local cls = obj(A.ska)
+    local src = hand_source()
+    if not (world and world:IsValid() and cls and src) then return end
+    for _, side in ipairs({ "L", "R" }) do
+        if not get(p, "hand" .. side) then
+            local a = world:SpawnActor(cls, { X = p.cur.x, Y = p.cur.y, Z = p.cur.z }, { Pitch = 0, Yaw = 0, Roll = 0 })
+            if a and a:IsValid() then
+                a:SetActorEnableCollision(false)
+                local c = a.SkeletalMeshComponent
+                if c and c:IsValid() then
+                    c:SetSkeletalMeshAsset(src[side].mesh)
+                    c:SetCollisionEnabled(0)
+                    for k, m in ipairs(src[side].mats) do if m and m:IsValid() then c:SetMaterial(k - 1, m) end end
+                    -- the hand meshes are left hands: the right one is mirrored (like the first-person SK_RightHand)
+                    a:SetActorScale3D({ X = side == "R" and -T.hand or T.hand, Y = T.hand, Z = T.hand })
+                    f["hsc" .. side] = T.hand
+                    add(p, "hand" .. side, a)
+                    f.key = nil
+                else
+                    a:K2_DestroyActor()
+                end
+            end
+        end
+    end
+end
+
+-- a rigid group: an invisible root actor at (x, y, z) with its children laid out around it (root frame = world
+-- axes at spawn), attached keeping that layout - later only the root is moved
+local function group(p, world, rname, x, y, z, list, rgb, mesh)
+    local root = spawn_sm(world, nil, x, y, z, nil, true)
+    if not root then return nil end
+    add(p, rname, root)
+    for _, d in ipairs(list) do
+        local m = d[2] == "gun" and mesh.gun or mesh[d[2]]
+        local a = spawn_sm(world, m, x + d[6], y + d[7], z + d[8], d[12] and COL[d[12]] or (d[2] ~= "gun" and rgb or nil))
+        if a then
+            a:K2_SetActorLocationAndRotation({ X = x + d[6], Y = y + d[7], Z = z + d[8] }, { Pitch = d[9], Yaw = d[10], Roll = d[11] }, false, {}, true)
+            a:SetActorScale3D({ X = d[3], Y = d[4], Z = d[5] })
+            a:K2_AttachToActor(root, FName("None"), 1, 1, 1, false)       -- keep world transform
+            add(p, d[1], a)
+        end
+    end
+    return root
+end
+local function sized(list, sdiv) -- sizes in cm -> scales (sdiv: cm per scale unit of the sphere mesh)
+    local out = {}
+    for i, d in ipairs(list) do
+        local e = { table.unpack(d) }
+        local k = e[2] == "s" and (sdiv or 100) or 100
+        if e[2] ~= "gun" then e[3], e[4], e[5] = e[3] / k, e[4] / k, e[5] / k end
+        out[i] = e
+    end
+    return out
+end
+
+-- build the figure; returns the puppet table (main.lua adds the name tag and keeps it in Puppets)
+function F.spawn(st)
+    if not F.ready() then return nil end
+    local world = UEHelpers.GetWorld()
+    if not (world and world:IsValid()) then return nil end
+    local rgb = P.TARGET_RGB[(st.color and P.TARGET_RGB[st.color]) and st.color or "yellow"] or { 1, 0.78, 0.05 }
+    local gun = obj(A.gun)
+    local sph, sdiv = obj(A.sphere), 100
+    if not sph then sph, sdiv = obj(A.sphere2), SPH2 end
+    local mesh = { s = sph, c = obj(A.cyl), b = obj(A.cube), gun = gun }
+    local p = { parts = {}, paths = {}, keys = {}, f3 = { idx = {}, sc = {}, cable = {}, sdiv = sdiv }, cur = { x = st.x, y = st.y, z = st.z, yaw = st.yaw } }
+    local x, y, z = st.x, st.y, st.z
+    -- the trunk on its root at the hip pivot (index 1; parts 2 and 3 are pelvis and waist: main.lua checks part 3)
+    local trunk = {}
+    for i, d in ipairs(TRUNK) do
+        trunk[i] = { d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8] - HIP, 0, 0, d[9] and 90 or 0, d[10] }
+    end
+    if not group(p, world, "root", x, y, z + HIP, sized(trunk, sdiv), rgb, mesh) then return nil end
+    for _, d in ipairs(LIMBS) do
+        add(p, d[1], spawn_sm(world, mesh[d[2]], x, y, z, d[5] and COL[d[5]] or rgb, d[6]))
+    end
+    for _, n in ipairs({ "cableL", "cableR" }) do
+        local a = get(p, n)
+        if a then a:SetActorHiddenInGame(true) end
+    end
+    for _, side in ipairs({ "L", "R" }) do
+        -- forearm with the launcher: the GrabPack mesh of the player's own pawn (front = -X, grip down), or a tube
+        local arm = sized(arm_group(side), sdiv)
+        local g = T.gun
+        local ex, ez = arm_elbow()
+        local oy = side == "R" and ARM_OUT or -ARM_OUT
+        arm[#arm + 1] = gun and { "gun" .. side, "gun", g, side == "R" and -g or g, g, ex + FARM * T.gun_at, oy, ez + T.gun_up, 0, 180, 0 }
+            or { "gun" .. side, "c", 0.10, 0.10, 0.24, ex + FARM * T.gun_at, oy, ez + T.gun_up, -90, 0, 0, "gun" }
+        group(p, world, "arm" .. side, x, y, z, arm, rgb, mesh)
+        local shin = {}
+        for i, d in ipairs(SHIN) do shin[i] = { d[1] .. side, table.unpack(d, 2) } end
+        group(p, world, "shinroot" .. side, x, y, z, sized(shin, sdiv), rgb, mesh)
+    end
+    spawn_hands(p)
+    log("figure (Chapter 3): %d parts, launcher %s, hands %s", #p.parts, gun and "mesh" or "tube", get(p, "handL") and "yes" or "later")
+    return p
+end
+
+-------------------------------------------------------------------------------------------------- posing
+local sin, cos, rad, deg, atan, sqrt = math.sin, math.cos, math.rad, math.deg, math.atan, math.sqrt
+local function clamp(v, a, b) return v < a and a or (v > b and b or v) end
+
+-- rotator whose X / Z axes are the given (unit, orthogonal) world vectors (FMatrix::Rotator)
+local function rot_xz(Xx, Xy, Xz, Zx, Zy, Zz)
+    local pitch = deg(atan(Xz, sqrt(Xx * Xx + Xy * Xy)))
+    local yaw = atan(Xy, Xx)
+    local Yx, Yy = Zy * Xz - Zz * Xy, Zz * Xx - Zx * Xz            -- Y = Z x X (z part not needed)
+    local sx, sy = -sin(yaw), cos(yaw)                            -- Y axis of (pitch, yaw, 0)
+    return { Pitch = pitch, Yaw = deg(yaw), Roll = deg(atan(Zx * sx + Zy * sy, Yx * sx + Yy * sy)) }
+end
+local function norm(x, y, z)
+    local l = sqrt(x * x + y * y + z * z)
+    if l < 1e-6 then return 0, 0, 1, 0 end
+    return x / l, y / l, z / l, l
+end
+
+-- two-bone IK in the figure's side plane: root (x, z) towards target; bend +1 knee forward / -1 elbow back
+local function ik(rx, rz, tx, tz, l1, l2, bend)
+    local dx, dz = tx - rx, tz - rz
+    local d0 = sqrt(dx * dx + dz * dz)
+    local d = clamp(d0, 1, l1 + l2 - 0.5)
+    local ux, uz = dx / math.max(1e-6, d0), dz / math.max(1e-6, d0)
+    local a = math.acos(clamp((l1 * l1 + d * d - l2 * l2) / (2 * l1 * d), -1, 1)) * bend
+    return rx + l1 * (ux * cos(a) - uz * sin(a)), rz + l1 * (ux * sin(a) + uz * cos(a)), rx + ux * d, rz + uz * d
+end
+
+local function scale(f, name, a, x, y, z)
+    local o = f.sc[name]
+    if o and math.abs(o[1] - x) < 0.002 and math.abs(o[2] - y) < 0.002 and math.abs(o[3] - z) < 0.002 then return end
+    f.sc[name] = { x, y, z }
+    a:SetActorScale3D({ X = x, Y = y, Z = z })
+end
+
+function F.update(p, st, c, dt, crouch, dead, swing, bob, amount)
+    local f = p.f3
+    local t = P.game_time()
+    -- a friend far away or behind you is posed less often: 30 / s beyond 12 m, 20 / s beyond 25 m, 10 / s beyond
+    -- 50 m, 5 / s behind you beyond 3 m (the name tag still glides every frame)
+    if Game.myx and not dead then
+        local ddx, ddy = c.x - Game.myx, c.y - Game.myy
+        local d2, every = ddx * ddx + ddy * ddy, 0
+        if d2 > 300 * 300 and Game.myyaw then
+            local ang = ((deg(atan(ddy, ddx)) - Game.myyaw + 540) % 360) - 180
+            if math.abs(ang) > 110 then every = 0.2 end
+        end
+        if every == 0 then every = (d2 > 5000 * 5000 and 0.1) or (d2 > 2500 * 2500 and 0.05) or (d2 > 1200 * 1200 and 0.033) or 0 end
+        if every > 0 and t - (f.at or -10) < every then return end
+    end
+    f.at = t
+    if not get(p, "handL") and (f.hand_tries or 0) < 6 and t >= (f.hand_next or 0) then
+        f.hand_next = t + 2
+        spawn_hands(p)
+    end
+    local ext, hand = p.ext or { L = 0, R = 0 }, p.hand or {}
+    local flying = ext.L > 0.002 or ext.R > 0.002
+    local key = ("%.1f %.1f %.1f %.1f %.2f %.2f %.2f %.1f %s %s %.3f %.3f %s %s %s %s"):format(c.x, c.y, c.z, c.yaw, swing, bob,
+        p.air or 0, p.aim or 0, tostring(crouch), tostring(dead), ext.L, ext.R,
+        hand.L and ("%.0f,%.0f,%.0f"):format(hand.L.x, hand.L.y, hand.L.z) or "-", hand.R and ("%.0f,%.0f,%.0f"):format(hand.R.x, hand.R.y, hand.R.z) or "-",
+        T.hand .. T.wrist .. T.uarm, tostring(f.hand_tries))
+    if key == f.key then return false end
+    f.key = key
+    local cy, sy = cos(rad(c.yaw)), sin(rad(c.yaw))
+    local Rx, Ry = -sy, cy                                         -- the figure's right (world, horizontal)
+    -- figure point / direction -> world (dead: lying face down on the floor, hips where the player was)
+    local function W(x, y, z)
+        if dead then x, z = z, -x - 76 end
+        return c.x + x * cy - y * sy, c.y + x * sy + y * cy, c.z + z
+    end
+    local function D(x, y, z)
+        if dead then x, z = z, -x end
+        return x * cy - y * sy, x * sy + y * cy, z
+    end
+    local function place(a, wx, wy, wz, r)
+        a:K2_SetActorLocationAndRotation({ X = wx, Y = wy, Z = wz }, r, false, {}, true)
+    end
+    -- a cylinder from figure point a to b (any direction)
+    local function seg(name, ax, ay, az, bx, by, bz, thick_x, thick_y)
+        local a = get(p, name); if not a then return end
+        local x1, y1, z1 = W(ax, ay, az)
+        local x2, y2, z2 = W(bx, by, bz)
+        local dx, dy, dz, len = norm(x2 - x1, y2 - y1, z2 - z1)
+        local Xx, Xy, Xz = norm(Ry * dz, -Rx * dz, Rx * dy - Ry * dx)    -- right x d: across the segment
+        place(a, (x1 + x2) / 2, (y1 + y2) / 2, (z1 + z2) / 2, rot_xz(Xx, Xy, Xz, dx, dy, dz))
+        scale(f, name, a, thick_x / 100, thick_y / 100, math.max(0.01, len / 100))
+    end
+    local BX, BY, BZ = D(1, 0, 0)
+    local UX, UY, UZ = D(0, 0, 1)
+    local function ball(name, x, y, z, sx, sy2, sz)                -- a ball / ellipsoid, upright in the figure
+        local a = get(p, name); if not a then return end
+        local wx, wy, wz = W(x, y, z)
+        place(a, wx, wy, wz, rot_xz(BX, BY, BZ, UX, UY, UZ))
+        local k = f.sdiv or 100
+        scale(f, name, a, sx / k, sy2 / k, sz / k)
+    end
+
+    -- trunk: hips drop when crouching, the body leans forward (crouch, running), bobs with the steps
+    local air = p.air or 0
+    local hipz = HIP + (crouch and -34 or 0) + bob * 0.5
+    local lean = rad((crouch and 22 or 0) + 6 * amount * (1 - air))
+    if dead then hipz, lean = HIP, 0 end
+    local cl, sl = cos(lean), sin(lean)
+    local function trunk(rx, ry, rz)        -- a point fixed on the trunk (relative to the hip pivot) -> figure point
+        return rx * cl + rz * sl, ry, hipz - rx * sl + rz * cl
+    end
+    do
+        local root = get(p, "root")
+        if root then
+            local wx, wy, wz = W(0, 0, hipz)
+            local Xx, Xy, Xz = D(cl, 0, -sl)
+            local Zx, Zy, Zz = D(sl, 0, cl)
+            place(root, wx, wy, wz, rot_xz(Xx, Xy, Xz, Zx, Zy, Zz))
+        end
+    end
+    -- an invisible group root at figure point (x, y, z) with figure-frame X / Z axes
+    local function root_at(name, x, y, z, xx, xz, zx, zz)
+        local a = get(p, name); if not a then return end
+        local wx, wy, wz = W(x, y, z)
+        local Xx, Xy, Xz = D(xx, 0, xz)
+        local Zx, Zy, Zz = D(zx, 0, zz)
+        place(a, wx, wy, wz, rot_xz(Xx, Xy, Xz, Zx, Zy, Zz))
+    end
+    -- legs
+    for _, s in ipairs({ { "L", -9, 1 }, { "R", 9, -1 } }) do
+        local side, y, sg = s[1], s[2], s[3]
+        local tx, tz
+        if dead then
+            tx, tz = 0, -80
+        elseif crouch then
+            tx, tz = 8 + 24 * sin(rad(swing * sg)), -80 + math.max(0, cos(p.phase or 0) * sg) * 5 * amount
+        else
+            local th = rad(swing * sg + air * (sg > 0 and 30 or -16))
+            local reach = 2 * LEG - air * 20
+            tx, tz = reach * sin(th), hipz - reach * cos(th)
+            tz = math.max(-80, tz) + math.max(0, cos(p.phase or 0) * sg) * 7 * amount
+        end
+        local kx, kz, ax, az = ik(0, hipz, tx, tz, LEG, LEG, 1)
+        seg("thigh" .. side, 0, y, hipz, kx, y, kz, 14, 14)
+        local sx, sz = (kx - ax) / LEG, (kz - az) / LEG     -- up the shin (IK keeps it exactly LEG long)
+        root_at("shinroot" .. side, kx, y, kz, sz, -sx, sx, sz)
+        -- the foot stays flat on the floor
+        ball("foot" .. side, ax + 7, y, az - 4, 25, 12, 10)
+    end
+    -- arms: holding the GrabPack forward like the Chapter 2 dummy; the forearms follow the look pitch
+    local aim = clamp(p.aim or 0, -60, 60)
+    local elev = rad(clamp(aim * 0.85 + air * 12 + (crouch and 12 or 0), -40, 60))     -- (crouching: hands a bit up)
+    local ce, se = cos(elev), sin(elev)
+    local aex, aez = arm_elbow()
+    for _, s in ipairs({ { "L", -1 }, { "R", 1 } }) do
+        local side, sg = s[1], s[2]
+        local shx, shy, shz = trunk(0, 21 * sg, 46 - HIP)
+        -- the arm root turns the whole holding pose: up / down with the look pitch, a little swing when walking;
+        -- dead: stretched out above the head (= forward along the floor)
+        local a = dead and rad(90) or (elev + rad(swing * 0.10 * sg))
+        if dead then shx = shx - 15 end                            -- (lying: lifted so the forearm rests on the floor)
+        local dx, dz, ux, uz = cos(a), sin(a), -sin(a), cos(a)    -- the arm frame's forward / up in the figure
+        root_at("arm" .. side, shx, shy, shz, dx, dz, ux, uz)
+        local ey = shy + ARM_OUT * sg
+        local ex, ez = shx + aex * dx + aez * ux, shz + aex * dz + aez * uz     -- the elbow (figure frame)
+        -- the hand: upright in front of the launcher, palm forward (palm normal = mesh +Y, fingers = +Z);
+        -- launched: out at the sent position (eased by p.ext), palm first, on a cable from the launcher
+        local fdx, fdy, fdz = D(dx, 0, dz)
+        local fux, fuy, fuz = D(ux, 0, uz)
+        local h = get(p, "hand" .. side)
+        local rx, ry, rz = W(ex + dx * (FARM + T.wrist), ey, ez + dz * (FARM + T.wrist))
+        local e, tg = ext[side] or 0, hand[side]
+        local cab = get(p, "cable" .. side)
+        if h then
+            if f["hsc" .. side] ~= T.hand then
+                f["hsc" .. side] = T.hand
+                h:SetActorScale3D({ X = side == "R" and -T.hand or T.hand, Y = T.hand, Z = T.hand })
+            end
+            local Yx, Yy, Yz, Zx, Zy, Zz = fdx, fdy, fdz, fux, fuy, fuz
+            local hx2, hy2, hz2 = rx, ry, rz
+            if e > 0.002 and tg and not dead then
+                hx2, hy2, hz2 = rx + (tg.x - rx) * e, ry + (tg.y - ry) * e, rz + (tg.z - rz) * e
+                local vx, vy, vz, vl = norm(tg.x - rx, tg.y - ry, tg.z - rz)
+                if vl > 5 then
+                    -- palm along the flight, fingers as close to "up" as possible
+                    Yx, Yy, Yz = vx, vy, vz
+                    Zx, Zy, Zz = norm(-vz * vx, -vz * vy, 1 - vz * vz)
+                    if Zz < 0.05 then Zx, Zy, Zz = fux, fuy, fuz end
+                end
+            end
+            local Xx, Xy, Xz = Yy * Zz - Yz * Zy, Yz * Zx - Yx * Zz, Yx * Zy - Yy * Zx      -- X = Y x Z
+            place(h, hx2, hy2, hz2, rot_xz(Xx, Xy, Xz, Zx, Zy, Zz))
+            if cab then
+                local out = e > 0.03 and tg ~= nil and not dead
+                if out ~= (f.cable[side] or false) then f.cable[side] = out; cab:SetActorHiddenInGame(not out) end
+                if out then
+                    local gfx, gfy, gfz = W(ex + dx * FARM, ey, ez + dz * FARM)
+                    local cx, cy2, cz, len = norm(hx2 - gfx, hy2 - gfy, hz2 - gfz)
+                    local Xx2, Xy2, Xz2 = norm(Ry * cz, -Rx * cz, Rx * cy2 - Ry * cx)
+                    place(cab, (gfx + hx2) / 2, (gfy + hy2) / 2, (gfz + hz2) / 2, rot_xz(Xx2, Xy2, Xz2, cx, cy2, cz))
+                    scale(f, "cable" .. side, cab, T.cable / 100, T.cable / 100, math.max(0.01, len / 100))
+                end
+            end
+        end
+    end
+    return true
+end
+
+-------------------------------------------------------------------------------------------- sending
+-- This player's launched hands: the two WiredHand actors of the local pawn (found once per world, then looked up
+-- by path). A hand counts as launched while it is shooting out / holding something / far from the player; its
+-- actor position goes into the state line as " L=x,y,z" (main.lua parses it into the friends' p.hand / p.ext).
+local HS = { list = nil, next = 0, tries = 0 }
+F.HS = HS
+local function scan_hands(pawn)
+    HS.tries = HS.tries + 1
+    HS.next = P.game_time() + (HS.tries < 4 and 5 or 30)
+    local pl = pawn:K2_GetActorLocation()
+    local r = Game.pc and try(function() return Game.pc:GetControlRotation() end)
+    local yr = rad(r and r.Yaw or 0)
+    local list = {}
+    for _, a in ipairs(FindAllOf("WiredHand") or {}) do
+        if a and a:IsValid() then
+            local path = fullpath(a)
+            if path and not path:find("Default__", 1, true) then
+                local l = a:K2_GetActorLocation()
+                local dx, dy, dz = l.X - pl.X, l.Y - pl.Y, l.Z - pl.Z
+                if dx * dx + dy * dy + dz * dz < 150 * 150 then       -- this player's (resting on the launchers)
+                    local side = (dx * -sin(yr) + dy * cos(yr)) > 0 and "R" or "L"
+                    list[#list + 1] = { path = path, addr = a:GetAddress(), side = side }
+                end
+            end
+        end
+    end
+    if #list > 0 then HS.list = list end
+    if #list > 0 or HS.tries >= 8 then log("figure: own GrabPack hands found: %d", #list) end
+end
+function F.hand_tokens()
+    local pawn = Game.pawn
+    if not valid(pawn) or Game.dead then return "" end
+    if not HS.list then
+        if P.game_time() >= HS.next and HS.tries < 8 then scan_hands(pawn) end
+        if not HS.list then return "" end
+    end
+    local pl = pawn:K2_GetActorLocation()
+    local out = ""
+    for _, e in ipairs(HS.list) do
+        local a = StaticFindObject(e.path)
+        if a and a:IsValid() and a:GetAddress() == e.addr then
+            local l = a:K2_GetActorLocation()
+            local dx, dy, dz = l.X - pl.X, l.Y - pl.Y, l.Z - pl.Z
+            local far = dx * dx + dy * dy + dz * dz > 110 * 110
+            if far or a:IsShootingForward() or a:IsHolding() then
+                out = out .. (" %s=%.0f,%.0f,%.0f"):format(e.side, l.X, l.Y, l.Z)
+            end
+        else
+            HS.list = nil                                        -- gone (new world): find them again
+            HS.tries, HS.next = 0, P.game_time() + 2
+            return out
+        end
+    end
+    return out
+end
+if F.on and not P.Fig3_hooked then                -- (once: a reloaded file (dev) keeps the same handlers)
+    P.Fig3_hooked = true
+    table.insert(P.Handlers.state, function() local f = P.Fig3; return f and f.on and f.hand_tokens() or "" end)
+    table.insert(P.Handlers.unload, function() local f = P.Fig3; if f and f.HS then f.HS.list, f.HS.tries, f.HS.next = nil, 0, 0 end end)
+end
+
+log("Chapter 3 figure: %s", F.on and "on" or "off (config ch3_figure=false)")
+return F

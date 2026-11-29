@@ -12,7 +12,7 @@
   Console (F10):  coop_status | coop_host [name] | coop_join <ip[:port]> [name] | coop_off
 ]]
 
-local VERSION = "1.7.8"   -- 1.7.8: minimap (radar, key N, launcher switch), friend-frozen message, failed hooks never retried (UE4SS stack); 1.7.7: CH2 freezes (hooks spread, fewer), levers, button presses, catch-up kept at start, out-of-bounds, broken settings save, light repair; 1.7.5: Chapter 5 world sync (MushyMeow: levers, valves, scanners, doors, story progress), friend figures + colours in CH3-5, call param-count check, census speed-up; 1.7.4: CH1 tapes + VHS players shared, two-hand scanners, settings check with friends, start banner, F6 debounce; 1.7.3: CH1 power puzzles live only (teleport back), MAF levers pulled, hallway+storage loaded for friends, bg_levels off in CH1; 1.7.2: launcher update list, friends invite + direct join; 1.7.1: CH1 area loading shared again, Huggy chase start local, load-time level events not shared (teleports), breakers (blue + inventory), pickups verified; 1.7.0: CH1 MAF tubes, no door-close/streaming sharing, spawned pickups, team hands, flashlight key F, local host auto-join, crouch figure, world-reload crash; 1.6.9: CH1 Load Game -> team checkpoint, breaker colours, Huggy key + pickups gone for all (also speedrun), MAF vent door; CH2 hook crash fix; 1.6.8: CH1 Storage breakers synced (layout + pickups), GrabPack box not synced; 1.6.7: CH1 crash at the Steam Hallway (Storage loading): level slots by path, assets re-found; 1.6.6: CH1 power room short circuit + power puzzle sync, stale part crash; 1.6.5: CH1 crash on area streaming, scanner sync with power, New Game resets poses, CH2 furnace doors; 1.6.4: crash fixes on level changes, CH1 hand scanners live, code door, New Game; 1.5.6: Chapter 1 speedrun mode, shared checkpoints (Load Game -> furthest), keys and doors fixed; 1.5.5: merge of 1.5.0 (ch3-5 experimental, several games per PC) with chat menu/text boxes/solid friends/commands; 1.4.9: status key F11 (F10 is the console); 1.4.8: level-script lever sync, checkpoint follow, census perf, CH2 hand pose; 1.4.1: scan performance; 1.4.0: Launcher 3, CH2 props/minigames; 1.3.5: Chapter 1 pose/puzzle sync, crash fixes for streamed-out levels
+local VERSION = "1.7.9"   -- 1.7.9: launcher map options (map_hz, map_res), 60 fps limit removed; 1.7.8: minimap (radar, key N, launcher switch), friend-frozen message, failed hooks never retried (UE4SS stack); 1.7.7: CH2 freezes (hooks spread, fewer), levers, button presses, catch-up kept at start, out-of-bounds, broken settings save, light repair; 1.7.5: Chapter 5 world sync (MushyMeow: levers, valves, scanners, doors, story progress), friend figures + colours in CH3-5, call param-count check, census speed-up; 1.7.4: CH1 tapes + VHS players shared, two-hand scanners, settings check with friends, start banner, F6 debounce; 1.7.3: CH1 power puzzles live only (teleport back), MAF levers pulled, hallway+storage loaded for friends, bg_levels off in CH1; 1.7.2: launcher update list, friends invite + direct join; 1.7.1: CH1 area loading shared again, Huggy chase start local, load-time level events not shared (teleports), breakers (blue + inventory), pickups verified; 1.7.0: CH1 MAF tubes, no door-close/streaming sharing, spawned pickups, team hands, flashlight key F, local host auto-join, crouch figure, world-reload crash; 1.6.9: CH1 Load Game -> team checkpoint, breaker colours, Huggy key + pickups gone for all (also speedrun), MAF vent door; CH2 hook crash fix; 1.6.8: CH1 Storage breakers synced (layout + pickups), GrabPack box not synced; 1.6.7: CH1 crash at the Steam Hallway (Storage loading): level slots by path, assets re-found; 1.6.6: CH1 power room short circuit + power puzzle sync, stale part crash; 1.6.5: CH1 crash on area streaming, scanner sync with power, New Game resets poses, CH2 furnace doors; 1.6.4: crash fixes on level changes, CH1 hand scanners live, code door, New Game; 1.5.6: Chapter 1 speedrun mode, shared checkpoints (Load Game -> furthest), keys and doors fixed; 1.5.5: merge of 1.5.0 (ch3-5 experimental, several games per PC) with chat menu/text boxes/solid friends/commands; 1.4.9: status key F11 (F10 is the console); 1.4.8: level-script lever sync, checkpoint follow, census perf, CH2 hand pose; 1.4.1: scan performance; 1.4.0: Launcher 3, CH2 props/minigames; 1.3.5: Chapter 1 pose/puzzle sync, crash fixes for streamed-out levels
 local UEHelpers = require("UEHelpers")
 
 -- Crash fix (2026-11-16): UE4SS's UEHelpers caches the PlayerController across level loads and then calls
@@ -102,12 +102,17 @@ local function started_by_launcher()
     local src = tostring(debug and debug.getinfo and debug.getinfo(1, "S").source or "")
     if src:lower():match("[\\/]instance%d+[\\/]") then return true end   -- Nucleus Co-op copy
     local f = io.open(MOD_DIR .. "\\launch.txt", "r")
-    if not f then return false end
+    if not f then return os.getenv and os.getenv("POPPYCOOP_LAUNCHED") ~= nil end
     local line = f:read("*l") or ""
     f:close()
     if line:match("^%s*always") then return true end
+    -- 1.7.9: a PLAY mark counts for ONE game start (before, a Steam start within 10 minutes of a PLAY had the
+    -- mod on too). The launcher also hands its own starts POPPYCOOP_LAUNCHED in the environment.
+    local function consume() local o = io.open(MOD_DIR .. "\\launch.txt", "w"); if o then o:write("used\n"); o:close() end end
+    if os.getenv and os.getenv("POPPYCOOP_LAUNCHED") then consume(); return true end
     local t = tonumber(line:match("%d+"))
-    return t ~= nil and os.time and math.abs(os.time() - t) <= LAUNCH_MAX_AGE
+    if t ~= nil and os.time and math.abs(os.time() - t) <= LAUNCH_MAX_AGE then consume(); return true end
+    return false
 end
 if not started_by_launcher() then
     print("[PoppyCoop] v" .. VERSION .. " is OFF: the game was not started with the PoppyCoop launcher (start it with PLAY in the launcher to play co-op)\n")
@@ -361,20 +366,50 @@ end
 -- the crosshair widget's Tick (Chapter 1: CrosshairUI_C, on screen during gameplay). Widgets tick in the
 -- UI pass after the whole world tick, when all animation tasks of the frame are finished. (HUD draw was
 -- tried first: this game never fires it.) Without a crosshair the queue just stays small.
-local Late = { jobs = {}, hooked = false, every = {} }
+-- Chapter 3 (round 3): the mod tick now runs inside BP_WiredHand_C:ReceiveTick (an actor tick), so the same
+-- rule applies there. Its late point is the first Blueprint widget Tick of Late.CH3 that exists in the game
+-- (config "late_hook" = a "<widget class path>:Tick" to try first). The names come from the game's pak index
+-- (/Game/Blueprints/Interface/HUDComponents/...); whether their Blueprint implements Event Tick could not be
+-- checked offline - the log says "late queue (...): on" or "none". Until a hook is on, Chapter 3 runs late jobs
+-- right away like Chapter 2: code that animates a mesh in Chapter 3 must check P.Late.hooked first. A hidden
+-- widget doesn't tick: jobs then wait (64 at most, the oldest dropped) - Late.at = os.clock() of the last run.
+-- Round 6 (Chapter 3): Late.eframe = engine frame counter (advanced by Late.engine_frame() whenever the engine's
+-- real-time clock has a new value - set up in hook_tick; it advances offline too). Late.reset[label] = function
+-- that clears a "queued" flag when a job with that label is dropped (64 cap, world change). Late.drive = the
+-- Chapter 3 mod-tick driver called from the widget tick (drives the mod tick while the hands don't tick).
+local Late = { jobs = {}, hooked = false, every = {}, eframe = 0, reset = {}, failed = {},
+    CH3 = { "/Game/Blueprints/Interface/HUDComponents/UI_CrosshairComponent.UI_CrosshairComponent_C:Tick",
+            "/Game/Blueprints/Interface/HUDComponents/BPW_Game_UI.BPW_Game_UI_C:Tick" } }
 local function late(fn, label)
-    -- Chapter 2 has no late hook (and never froze like this): run right away, as before
-    if CHAPTER ~= 1 then pcall(fn); return end
-    if #Late.jobs >= 64 then table.remove(Late.jobs, 1) end
+    -- Chapter 2 has no late hook (and never froze like this): run right away, as before; Chapter 3 the same
+    -- until one of its widget hooks is on
+    if CHAPTER ~= 1 and not (CHAPTER == 3 and Late.hooked) then pcall(fn); return end
+    if #Late.jobs >= 64 then Late.drop({ table.remove(Late.jobs, 1) }) end
     Late.jobs[#Late.jobs + 1] = { fn, label }
+end
+-- jobs thrown away without running: clear their owners' "queued" flags (else e.g. H2.job stays true forever)
+Late.drop = function(jobs)
+    for _, j in ipairs(jobs or {}) do
+        local r = Late.reset[j[2]]
+        if r then pcall(r) end
+    end
 end
 local function late_run()
     -- the crosshair widget can tick in a NEW world (respawn / Load Game) before the player tick has noticed
     -- it: queued jobs hold objects of the old world - drop them, and clear every cache first
     local G0 = _G.PoppyCoop and _G.PoppyCoop.Game        -- (Game is declared further down in this file)
-    if G0 and G0.world_check and not G0.world_check() then Late.jobs = {}; return end
+    if G0 and G0.world_check and not G0.world_check() then Late.drop(Late.jobs); Late.jobs = {}; return end
+    -- (Chapter 3: a widget class can have several instances ticking: run once per ENGINE frame - Late.eframe
+    -- advances offline too; Crumb.frame only counted connected mod ticks, so offline it ran once, then never)
+    if CHAPTER == 3 then
+        local ef = Late.engine_frame and Late.engine_frame() or Crumb.frame
+        if Late.frame == ef then return end
+        Late.frame = ef
+    end
     Late.runs = (Late.runs or 0) + 1
     local c0 = os.clock()
+    Late.at = c0
+    if Late.stuck then Late.stuck = false; log("late queue: running again") end
     local jobs = Late.jobs
     Late.jobs = {}
     for _, j in ipairs(jobs) do
@@ -393,9 +428,33 @@ local function late_run()
 end
 local LATE_HOOK = "/Game/Assets/Widgets/CrosshairUI.CrosshairUI_C:Tick"
 local function late_hook()
-    if Late.hooked or CHAPTER ~= 1 then return end
+    if Late.hooked or (CHAPTER ~= 1 and CHAPTER ~= 3) then return end
     if Late.next_try and os.clock() < Late.next_try then return end
     Late.next_try = os.clock() + 2
+    if CHAPTER == 3 then
+        -- a widget's Tick UFunction exists only once its Blueprint is loaded (and only if it has Event Tick):
+        -- looked up by path first, never RegisterHook on a name that isn't there
+        Late.ch3_tries = (Late.ch3_tries or 0) + 1
+        local list = {}
+        if type(Config.late_hook) == "string" and Config.late_hook:find(":Tick$") then list[1] = Config.late_hook end
+        for _, h in ipairs(Late.CH3) do list[#list + 1] = h end
+        for _, h in ipairs(list) do
+            local fn = (Late.failed[h] or 0) < 3 and try(StaticFindObject, h)
+            if valid(fn) then
+                -- (the widget tick also drives the mod tick while the GrabPack hands don't tick: Late.drive)
+                local ok, err = pcall(RegisterHook, h, function()
+                    if Late.drive then pcall(Late.drive) end
+                    late_run()
+                end)
+                Late.hooked = ok
+                if ok then Late.hooked_at = os.clock() else Late.failed[h] = (Late.failed[h] or 0) + 1 end
+                if ok or Late.failed[h] == 1 then log("late queue (%s): %s", h, ok and "on" or ("FAILED " .. tostring(err))) end
+                if ok then return end
+            end
+        end
+        if Late.ch3_tries == 30 then log("late queue: none of the Chapter 3 widget ticks found yet (animation jobs run in the tick)") end
+        return
+    end
     if not StaticFindObject("/Game/Assets/Widgets/CrosshairUI.CrosshairUI_C") then return end   -- not loaded yet
     local ok, err = pcall(RegisterHook, LATE_HOOK, function() late_run() end)
     Late.hooked = ok
@@ -580,7 +639,11 @@ local SenderCaps = {}
 -- While a hand is launched it flies away from the player; we send its world position so other
 -- players see the hand shoot out on a cable. Found once (then every few seconds), owner-checked,
 -- and switched off for the session after any engine error (errors leak Lua C stack).
-local HandScan = { at = -100, list = {}, off = false, logged = false }
+-- (Chapter 3: off. There is no GrabpackHand class (its hands are WiredHand, shown by coop_extra.lua from the
+-- figure's own fists), so FindAllOf only walked every object every 3 s - and hand_pose_job's GetSocketLocation
+-- on an animated hand would run inside the hands' actor tick there: the Chapter 1 deadlock)
+local HandScan = { at = -100, list = {}, off = CHAPTER == 3, logged = false }
+Late.reset.hand_pose = function() HandScan.job = false end
 -- 1.7.7: never IsValid() a kept hand (an area streaming out frees it: crash in UE4SS IsValid) - find it again
 -- by path and check the address
 HandScan.alive = function(e)
@@ -632,6 +695,7 @@ local CH2_HANDS = { { tag = "L", ext = "Extended Hand L", obj = "Extendo Hand L"
 -- Animation reads happen at the late point (h2_pose_job): reading a skeletal mesh's animation inside an actor
 -- tick waited on animation tasks and froze the game (bridges, see coop_extra).
 local H2 = { pose = {}, job = false, logged = false }
+Late.reset.hand_pose2 = function() H2.job = false end
 local function h2_pose_job()
     H2.job = false
     local pawn = Game.pawn
@@ -815,6 +879,7 @@ local function local_state()
     local pawn = Game.pawn
     local loc = pawn:K2_GetActorLocation()
     local rot = try(function() return Game.pc:GetControlRotation() end) or pawn:K2_GetActorRotation()
+    Game.myx, Game.myy, Game.myyaw = loc.X, loc.Y, rot and rot.Yaw
     local flags = 0
     -- only a real boolean true counts: a property this chapter doesn't have comes back as an
     -- (invalid) object, which Lua treats as true (Chapter 2 puppets were always crouching)
@@ -898,7 +963,7 @@ local function resolve_assets()
     -- nothing is loaded on demand in Chapters 3-5: a missing cylinder becomes a block body
     if not valid(Assets.body) and CHAPTER >= 3 then Assets.body = valid(Assets.cube) and Assets.cube or Assets.head end
     if not valid(Assets.cube) and CHAPTER >= 3 then Assets.cube = Assets.body end
-    if not valid(Assets.body) and Game.pawn then
+    if not valid(Assets.body) and Game.pawn and CHAPTER < 3 then   -- (no "Right Gun Mesh" in Chapters 3+)
         -- fall back to borrowing the GrabPack hand mesh from our own player
         local m = try(function() return Game.pawn["Right Gun Mesh"].StaticMesh end)
         if valid(m) then Assets.body = m end
@@ -2064,6 +2129,8 @@ local function m1_update(p, st, c, crouch, dead, swing, bob, amount)
         p.air or 0, p.aim or 0, tostring(crouch), tostring(dead), st.flags, tostring(p.g1 ~= nil))
     if key == p.m1key then return false end
     p.m1key = key
+    p.m1gen = (p.m1gen or 0) + 1              -- (coop_extra: the friend's GrabPack hands follow only when this changes)
+    p.m1w = p.m1w or {}                       -- world position of each joint put below (no engine read needed later)
     local cy, sy = math.cos(math.rad(c.yaw)), math.sin(math.rad(c.yaw))
     -- the sender already sends a "standing capsule centre" height (feet always 88 below), also when crouched,
     -- so the figure needs no extra lift (1.7.0 lifted it by 33 cm - crouching friends floated)
@@ -2076,8 +2143,11 @@ local function m1_update(p, st, c, crouch, dead, swing, bob, amount)
     local function put(name, x, y, z, sx, sy2, sz, pitch)
         local a = A(name); if not a then return end
         local wx, wz = T(x, z)
+        local w = p.m1w[name]
+        if not w then w = {}; p.m1w[name] = w end
+        w.X, w.Y, w.Z = c.x + wx * cy - y * sy, c.y + wx * sy + y * cy, c.z + wz
         pcall(function()
-            a:K2_SetActorLocationAndRotation({ X = c.x + wx * cy - y * sy, Y = c.y + wx * sy + y * cy, Z = c.z + wz },
+            a:K2_SetActorLocationAndRotation({ X = w.X, Y = w.Y, Z = w.Z },
                 { Pitch = (pitch or 0) + (dead and -90 or 0), Yaw = c.yaw, Roll = 0 }, false, {}, true)
         end)
         m1_scale(p, name, a, sx / 100, sy2 / 100, sz / 100)
@@ -2189,6 +2259,18 @@ local function update_puppets(dt)
                     log("spawned figure for %s", pl.name or id)
                 end
             end
+            if not p and CHAPTER == 3 and _G.PoppyCoop.Fig3 and _G.PoppyCoop.Fig3.ready() then
+                -- Chapter 3: the Chapter-2-style toy figure of coop_fig3.lua (engine shapes + the GrabPack meshes)
+                crumb("spawn fig3 " .. tostring(id))
+                resolve_assets()
+                p = _G.PoppyCoop.Fig3.spawn(st)
+                if p then
+                    p.cur, p.color = { x = st.x, y = st.y, z = st.z, yaw = st.yaw }, st.color
+                    p.tag = spawn_tag(pl.name or ("P" .. id), st.x, st.y, st.z + 120)
+                    Puppets[id] = p
+                    log("spawned figure for %s", pl.name or id)
+                end
+            end
             if not p and (F2_failed or CHAPTER ~= 2) then
                 crumb("spawn puppet " .. tostring(id))
                 resolve_assets()
@@ -2294,7 +2376,26 @@ local function update_puppets(dt)
                 f2_update(p, st, c, dt, crouch, dead)
                 goto figure_done
             end
+            if p.f3 then
+                crumb("fig3 " .. tostring(id))
+                pcall(_G.PoppyCoop.Fig3.update, p, st, c, dt, crouch, dead, swing, bob, amount)
+                goto figure_done
+            end
             if p.m1 then
+                -- Chapter 3 (23 engine calls per moving figure and frame): a friend far away or behind you is
+                -- posed less often - 20 / s beyond 25 m, 10 / s beyond 50 m, 5 / s behind you (the smoothed
+                -- position above still moves every frame, the name tag too)
+                if CHAPTER == 3 and Game.myx and not dead then
+                    local ddx, ddy = c.x - Game.myx, c.y - Game.myy
+                    local d2, every = ddx * ddx + ddy * ddy, 0
+                    if d2 > 300 * 300 and Game.myyaw then
+                        local ang = ((math.deg(math.atan(ddy, ddx)) - Game.myyaw + 540) % 360) - 180
+                        if math.abs(ang) > 110 then every = 0.2 end
+                    end
+                    if every == 0 then every = (d2 > 5000 * 5000 and 0.1) or (d2 > 2500 * 2500 and 0.05) or 0 end
+                    if every > 0 and game_time - (p.m1_at or -10) < every then goto figure_done end
+                    p.m1_at = game_time
+                end
                 crumb("m1 " .. tostring(id))
                 if not p.g1 and g1_ready() then pcall(g1_spawn, p, st) end    -- GrabPack meshes loaded late
                 if p.g1 and not p.g1.sk and not p.g1.sk_pending and g1_sk_ready() then
@@ -2587,6 +2688,8 @@ end
 -- With 3+ players every press
 -- goes to the next one.
 local TpReq = false        -- true, or a player name (console: coop_tp <name>)
+-- Game.tp_auto: the request came from the mod itself (respawn_at_friend, an area chain): Chapter 3 then never
+-- hops to another area (only F6 / coop_tp may load another area). (a field: main.lua is at the 200-locals limit)
 local TpLast = nil
 local Tp = nil            -- running teleport: { id, name, phase = "load"|"guard", t0, t1, z, tries }
 local TP_LOAD_WAIT = 15   -- s (1.7.7: 10 -> 15, waits for floor too): longest wait for the friend's area to load before teleporting anyway
@@ -2638,7 +2741,7 @@ local function tp_place(st)
 end
 
 -- Start a teleport: pick the friend, then tp_tick loads their area first and teleports when it's there.
-local function teleport_to_friend(want)
+local function teleport_to_friend(want, auto)
     if not valid(Game.pawn) then return end
     -- one teleport at a time, at most one per second: a held F6 (key repeat) teleported ~10 times a second and
     -- loaded areas over and over (a Chapter 2 crash report, 1.6.3)
@@ -2650,6 +2753,17 @@ local function teleport_to_friend(want)
         if id ~= BUDDY_ID and id ~= PLAY_ID and name_ok and tp_target(id) then ids[#ids + 1] = id end
     end
     if #ids == 0 then
+        local P3 = _G.PoppyCoop
+        if CHAPTER == 3 and P3 and P3.ch3_area_tp and not auto then
+            for id, pl in pairs(Net.players) do
+                local name_ok = type(want) ~= "string" or (pl.name or ""):lower() == want:lower()
+                local st = id ~= BUDDY_ID and id ~= PLAY_ID and name_ok and pl.state and parse_state(pl.state)
+                if st and st.map ~= Game.map and st.map ~= "?" and (st.flags & 16) == 0 then
+                    local ok, r = pcall(P3.ch3_area_tp, pl.name or ("player " .. id), st.map)
+                    if not ok then log("area teleport: %s", tostring(r)) elseif r then return end
+                end
+            end
+        end
         tp_say(type(want) == "string" and ("No player named " .. want .. " to teleport to")
             or "Nobody to teleport to (others are dead, loading or in another map)")
         return
@@ -2813,7 +2927,6 @@ Ping.CMDS = {
     footsteps = { key = "footsteps", desc = "friends' footsteps" },
     follow = { key = "auto_follow", desc = "follow out of chases" },
     respawn = { key = "respawn_at_friend", desc = "respawn at a friend" },
-    fps60 = { key = "fps60", desc = "limit to 60 fps" },
 }
 local function cfg_on(v) return not (v == false or v == "false") end
 function Ping.command(text)
@@ -2821,10 +2934,10 @@ function Ping.command(text)
     cmd = (cmd or ""):lower()
     local function say(m) Ping.ping_popup(m, "me") end
     if cmd == "help" or cmd == "" then
-        say("/tp [name]  /stats  /report  /solid  /footsteps  /follow  /respawn  /spectate  /grabfriend  /fps60  (on/off)")
+        say("/tp [name]  /stats  /report  /solid  /footsteps  /follow  /respawn  /spectate  /grabfriend  (on/off)")
         return
     end
-    if cmd == "tp" then TpReq = arg ~= "" and arg or true; return end
+    if cmd == "tp" then TpReq, Game.tp_auto = arg ~= "" and arg or true, false; return end
     if cmd == "stats" or cmd == "status" then Game.status_req = true; return end
     if cmd == "report" then
         local f = io.open(MOD_DIR .. "\\bugreport.txt", "w")
@@ -2841,17 +2954,10 @@ function Ping.command(text)
     local c = Ping.CMDS[cmd]
     if not c then say("Unknown command - /help lists them"); return end
     local cur = cfg_on(Config[c.key])
-    if c.key == "respawn_at_friend" or c.key == "fps60" then cur = Config[c.key] == true or Config[c.key] == "true" end
+    if c.key == "respawn_at_friend" then cur = Config[c.key] == true or Config[c.key] == "true" end
     local new
     if arg == "on" then new = true elseif arg == "off" then new = false else new = not cur end
     Config[c.key] = new
-    if c.key == "fps60" then
-        pcall(function()
-            local pc = SafeUE.player_controller()
-            local ks = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
-            if pc and ks then ks:ExecuteConsoleCommand(pc:GetWorld(), new and "t.MaxFPS 60" or "t.MaxFPS 0", pc) end
-        end)
-    end
     say(("%s: %s (this session)"):format(c.desc, new and "on" or "off"))
 end
 -- spectator: while you are dead, the camera watches the nearest friend from behind (until the game respawns
@@ -2860,7 +2966,14 @@ Ping.CMDS.spectate = { key = "spectate", desc = "watch a friend while dead" }
 function Ping.spectate_end()
     local sp = Ping.spec
     Ping.spec = nil
-    if sp and valid(sp.cam) then pcall(function() sp.cam:K2_DestroyActor() end) end
+    if sp and valid(sp.cam) then
+        -- Chapter 3 respawns the same player (no restart that resets the view): give the view back to it first
+        if CHAPTER == 3 and valid(Game.pawn) then
+            local pc = Game.pawn:GetController()
+            if valid(pc) then pc:SetViewTargetWithBlend(Game.pawn, 0, 0, 0, false) end
+        end
+        pcall(function() sp.cam:K2_DestroyActor() end)
+    end
 end
 function Ping.spectate_tick()
     if Config.spectate == false or Config.spectate == "false" then return end
@@ -3020,7 +3133,7 @@ local function bind(name, fn)
         fn()
     end) end)
 end
-bind("teleport", function() TpReq = true end)
+bind("teleport", function() TpReq, Game.tp_auto = true, false end)
 bind("ping", function() Ping.req = true end)
 bind("status", function() Game.status_req = true end)
 bind("chat", function() Game.chat_req = true end)
@@ -3134,7 +3247,7 @@ local function tick(dt)
     Perf.sec.figures = (Perf.sec.figures or 0) + os.clock() - c0
     if Game.respawn_tp_at and have and game_time > Game.respawn_tp_at then
         Game.respawn_tp_at = nil
-        if next(Net.players) and not Tp then log("respawned: going to a friend (respawn_at_friend)"); TpReq = true end
+        if next(Net.players) and not Tp then log("respawned: going to a friend (respawn_at_friend)"); TpReq, Game.tp_auto = true, true end
     end
     if Game.ahead_check_at and have and game_time > Game.ahead_check_at then
         Game.ahead_check_at = nil
@@ -3164,7 +3277,7 @@ local function tick(dt)
             if P2 and P2.popup then pcall(P2.popup, ("Loading checkpoint %d%s"):format(target, who and (" (" .. who .. ")") or "")) end
         end
     end
-    if TpReq then local w = TpReq; TpReq = false; if have then pcall(teleport_to_friend, w) end end
+    if TpReq then local w, au = TpReq, Game.tp_auto; TpReq, Game.tp_auto = false, false; if have then pcall(teleport_to_friend, w, au) end end
     if Game.status_req then Game.status_req = false; pcall(Ping.status) end
     if Game.flash_req then
         Game.flash_req = false
@@ -3224,10 +3337,23 @@ local function hook_tick()
                 -- world context = GameInstance: lives for the whole game, never a stale world (crash fix)
                 return SafeUE.gameplay_statics():GetRealTimeSeconds(SafeUE.game_instance())
             end)
-            if ok and type(v) == "number" then return v end
-            return os.clock()
+            if ok and type(v) == "number" then return v, true end
+            return os.clock(), false
         end
         local last = realtime()
+        -- Round 6: one counter per rendered frame. GetRealTimeSeconds is the same value for every call within a
+        -- frame (UWorld/GameInstance real time is advanced once per frame) -> a new value = a new frame. If the
+        -- engine clock can't be read, os.clock 3 ms apart counts as a new frame (the old guard).
+        Late.engine_frame = function()
+            local now, eng = realtime()
+            if eng then
+                if now ~= Late.rt_last then Late.rt_last = now; Late.eframe = Late.eframe + 1 end
+            elseif now - (Late.rt_last or -100) >= 0.003 then
+                Late.rt_last = now; Late.eframe = Late.eframe + 1
+            end
+            Late.rt_now = now
+            return Late.eframe
+        end
         local tick_fn = "/Game/Player/PlayerBP.PlayerBP_C:ReceiveTick"
         if EXPERIMENTAL then
             -- another player blueprint: hook its own tick if it has one, else a ~60 Hz game-thread loop
@@ -3239,25 +3365,99 @@ local function hook_tick()
             else
                 if not valid(pawn) then error("no player yet") end
                 local busy = false
-                LoopAsync(16, function()
-                    if busy then return false end
-                    busy = true
-                    ExecuteInGameThread(function()
-                        busy = false
+                local frame
+                -- Chapter 3 (round-2 test): a job queued every 16 ms from the LoopAsync thread crashed the game
+                -- every few minutes ("[Lua::Registry::get_function_ref] Ref was not function", C++ exception in
+                -- UE4SS's ProcessEvent detour while it runs the ExecuteInGameThread queue - also seen from a
+                -- loading thread). The GrabPack hands (BP_WiredHand_C) have a Blueprint tick on the game
+                -- thread: once it is hooked it drives the mod tick (once per frame - there are two hands) and
+                -- the queue stays empty; the loop only steps in while no hand ticked for 0.5 s.
+                local HAND_FN = "/Game/Blueprints/Player/BP_WiredHand.BP_WiredHand_C:ReceiveTick"
+                -- Round 6: both hands tick every frame -> the mod tick runs once per ENGINE frame (Late.eframe,
+                -- see Late.engine_frame; the old os.clock 3 ms guard let the second hand run it again: timers
+                -- 1.5x fast, puppets twice, perf frames doubled). Game.f3 = state of this driver (a table field:
+                -- main.lua is at Lua's 200-locals limit).
+                Game.f3 = { done = -1, hand_at = -100, drive_at = -100, slow_at = -100, hand_tries = 0, hand_on = false }
+                local F3 = Game.f3
+                local function run_once()                 -- the mod tick, at most once per engine frame
+                    local ef = Late.engine_frame()
+                    if ef == F3.done then return end
+                    F3.done = ef
+                    frame(Late.rt_now)
+                end
+                local function hook_hands()
+                    if F3.hand_on or CHAPTER ~= 3 or F3.hand_tries >= 3 then return end
+                    local t = os.clock()                  -- (from the widget tick: look at most once a second)
+                    if t - (F3.look_at or -100) < 1 then return end
+                    F3.look_at = t
+                    if not valid(try(StaticFindObject, HAND_FN)) then return end
+                    F3.hand_tries = F3.hand_tries + 1
+                    local ok, err = pcall(RegisterHook, HAND_FN, function()
+                        F3.hand_at = os.clock()
+                        run_once()
+                    end)
+                    F3.hand_on = ok
+                    if ok or F3.hand_tries == 1 or F3.hand_tries == 3 then
+                        log("chapter 3: mod tick from the GrabPack hands' tick: %s%s", ok and "on" or ("FAILED " .. tostring(err)),
+                            (not ok and F3.hand_tries == 3) and " (giving up)" or "")
+                    end
+                end
+                -- Chapter 3: the late widget tick (main.lua Late) drives the mod tick while no hand ticked for
+                -- 0.5 s (spawn, hands not loaded yet...). It runs at the late point - no actor tick around it.
+                if CHAPTER == 3 then
+                    Late.drive = function()
+                        F3.drive_at = os.clock()
+                        if F3.hand_on and F3.drive_at - F3.hand_at < 0.5 then return end
+                        hook_hands()
+                        run_once()
+                    end
+                end
+                frame = function(now)
                         -- the same world check as the player tick: after a level change the friend figures
                         -- and cached objects belong to the old (freed) world - drop them before tick touches
                         -- them (Chapter 3 crash right after a level load, 1.7.6 test)
                         if Game.world_check and not Game.world_check() then return end
                         if not SafeUE.world() then return end   -- no world yet (map is loading)
-                        local now = realtime()
+                        if CHAPTER == 3 and not Late.hooked then late_hook() end   -- (offline too)
+                        now = now or realtime()
                         local dt = now - last
+                        if dt == 0 then return end            -- same frame: never run twice
                         last = now
-                        if dt <= 0 or dt > 0.5 then dt = 0.016 end
+                        if dt < 0 then dt = 1 end             -- (clock switched engine <-> os.clock: one normal step below)
+                        -- (same fps / perf bookkeeping as the player-tick path: without it F11 showed "0 fps"
+                        -- and a session-long mod time in Chapter 3, and perf_on.txt never wrote a line)
+                        if dt < 5 then Perf.real = Perf.real + dt end
+                        if dt > 0.5 then dt = 0.016 end      -- after a load / long pause: one normal step
+                        -- late queue watchdog: jobs waiting but no widget tick for 3 s (widget hidden?) - log once
+                        if CHAPTER == 3 and Late.hooked and #Late.jobs > 0 and not Late.stuck
+                            and os.clock() - (Late.at or Late.hooked_at or os.clock()) > 3 then
+                            Late.stuck = true
+                            log("late queue: %d jobs waiting, no widget tick for %.1f s", #Late.jobs, os.clock() - (Late.at or Late.hooked_at))
+                        end
                         local c0 = os.clock()
                         local ok2, e2 = pcall(tick, dt)
                         if not ok2 then log("tick error: %s", tostring(e2)) end
                         Perf.lua = Perf.lua + (os.clock() - c0)
                         Perf.frames = Perf.frames + 1
+                        if Perf.real >= 15 then if PERF_LOG then pcall(perf_report) else Perf.frames, Perf.real, Perf.lua, Perf.hooks, Perf.by, Perf.sec = 0, 0, 0, 0, {}, {} end end
+                end
+                -- LoopAsync -> ExecuteInGameThread is not thread-safe in UE4SS 3.0.1 (E1 crash). Chapter 3 uses it
+                -- only (a) as a bootstrap until a game-thread hook (hands or late widget) is on and (b) as a slow
+                -- 4 Hz fallback while neither of them fired for 0.5 s (menus, cutscenes, hidden HUD). Other
+                -- experimental chapters: 60 Hz as before (once per engine frame).
+                LoopAsync(16, function()
+                    if busy then return false end
+                    if CHAPTER == 3 and (F3.hand_on or Late.hooked) then
+                        local t = os.clock()
+                        if t - math.max(F3.hand_at, F3.drive_at) < 0.5 then return false end
+                        if t - F3.slow_at < 0.25 then return false end
+                        F3.slow_at = t
+                    end
+                    busy = true
+                    ExecuteInGameThread(function()
+                        busy = false
+                        hook_hands()
+                        run_once()
                     end)
                     return false
                 end)
@@ -3308,7 +3508,9 @@ function world_unloading()
     Tint.base, Tint.mids, Tint.tries, Tint.next_try = nil, {}, 0, 0
     -- jobs queued for the late point of the old world hold its objects: never run them in the new one
     -- (crash after a respawn, 1.6.9 report: reading a freed object right after "spawned puppet")
+    Late.drop(Late.jobs)
     Late.jobs = {}
+    H2.job, HandScan.job = false, false             -- (their jobs were just dropped)
     for _, h in ipairs(Handlers.unload) do pcall(h) end
     log("level loading: cleared cached objects")
 end
@@ -3344,14 +3546,7 @@ RegisterHook("/Script/Engine.PlayerController:ClientRestart", function()
     if w then Game.world_addr = w end
     -- optional (config respawn_at_friend=true, launcher switch): after dying, go to a friend once respawned
     if Game.dead then Game.deaths = (Game.deaths or 0) + 1 end
-    -- launcher "Limit to 60 fps" (config fps60=true)
-    if Config.fps60 == true or Config.fps60 == "true" then
-        pcall(function()
-            local pc = SafeUE.player_controller()
-            local ks = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
-            if pc and ks then ks:ExecuteConsoleCommand(pc:GetWorld(), "t.MaxFPS 60", pc) end
-        end)
-    end
+    -- (1.7.9: the launcher's "Limit to 60 fps" is gone - the game's own settings have a frame limit)
     -- launcher "Performance mode" (config low_gfx=true): lower shadows / effects / post processing
     -- The game saves these values in GameUserSettings.ini, so they outlive the switch. A marker file holds the
     -- player's values from before; once the switch is off again they are put back and saved once.
@@ -3505,7 +3700,7 @@ RegisterConsoleCommandHandler("coop_tp", function(full, params, out)
     -- teleport to a friend: coop_tp [name]   (next other player if no name); loads their area first
     local want = tostring(full or ""):match("^%S+%s+(%S+)")
     if not valid(Game.pawn) then reply(out, "not in game"); return true end
-    TpReq = want or true
+    TpReq, Game.tp_auto = want or true, false
     reply(out, "teleport requested")
     return true
 end)
@@ -3742,12 +3937,13 @@ log("v%s loaded from %s | chapter %d%s | window %d | mode=%s name=%s host=%s:%d"
 -- Expose for sibling modules (doors/puzzles etc. live in separate files)
 _G.PoppyCoop = { KB = KB, TARGET_RGB = TARGET_RGB, net_now = function() net_poll(nil) end, PingList = function() return Ping.list end, assets_changed = Game.assets_changed, crumb = crumb, late = late, Late = Late, Coop = Coop, Net = Net, Game = Game, Config = Config, log = log, valid = valid, try = try, CHAPTER = CHAPTER, load_async = load_async,
                  Handlers = Handlers, MOD_DIR = MOD_DIR, Puppets = Puppets, Perf = Perf, Tint = Tint, G1A = G1A, SafeUE = SafeUE, G1_SHIFT = G1_SHIFT, M1_GRIP = M1_GRIP, G1_TIP = G1_TIP, game_time = function() return game_time end,
-                 EXPERIMENTAL = EXPERIMENTAL, SLOT = SLOT }
+                 EXPERIMENTAL = EXPERIMENTAL, SLOT = SLOT, tp_request = function(w, auto) TpReq, Game.tp_auto = w or true, auto == true end }
 _G.PoppyCoop.chat_send = Ping.say
 -- experimental chapters: world sync (doors, items, levels...) only when the launcher's "Try world sync" is on
 local EXP_WORLD = Config.exp_world == true or Config.exp_world == "true"
 -- (no new local here: main.lua is at Lua's 200-locals limit) Chapter 5 has its own, state based world sync
-for _, m in ipairs(CHAPTER == 5 and { "coop_ch5", "coop_extra" } or ((EXPERIMENTAL and not EXP_WORLD) and { "coop_extra" } or { "coop_world", "coop_extra" })) do
+-- Chapter 3 too (coop_ch3.lua: state based like Chapter 5, always on - no "Try world sync" / coop_world needed)
+for _, m in ipairs(CHAPTER == 5 and { "coop_ch5", "coop_extra" } or CHAPTER == 3 and { "coop_ch3", "coop_extra" } or ((EXPERIMENTAL and not EXP_WORLD) and { "coop_extra" } or { "coop_world", "coop_extra" })) do
     local ok, err = pcall(require, m)
     if not ok and not tostring(err):find("not found") then log("module %s: %s", m, tostring(err)) end
 end
