@@ -913,7 +913,7 @@ local function check_auto_follow()
         FollowSeen[id] = c or seen
         if c and seen and c > seen and c > LOCAL_CP then
             -- (checkpoint events are not shared any more - the state line tells us)
-            if P.popup and not chase_loaded() then pcall(P.popup, ("reached checkpoint %d"):format(c), "cp", pl.name or "A player") end
+            if P.popup and not chase_loaded() and (P.Config.activity_popups == true or P.Config.activity_popups == "true") then pcall(P.popup, ("reached checkpoint %d"):format(c), "cp", pl.name or "A player") end
             local chase = chase_loaded()
             local p = pawn()
             local me = p and try(function() return p:K2_GetActorLocation() end)

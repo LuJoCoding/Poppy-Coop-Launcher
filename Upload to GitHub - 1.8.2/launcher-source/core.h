@@ -212,6 +212,7 @@ static std::vector<SyncOpt> default_sync() {
         { L"hard_mode", L"Harder enemies", L"Enemies get faster with every extra player", 7, false },
         { L"sync_huggy", L"Shared monsters (experimental)", L"Huggy, Mommy & co. chase the same player for all", 3, false },
         { L"popups", L"On-screen messages", L"Joined / died / teleport messages", 31, true },
+        { L"activity_popups", L"Friend activity messages", L"\"... opened a door\", \"... reached a checkpoint\"", 31, false },   // 1.8.2 (off by default)
         { L"minimap", L"Map", L"Minimap and big map. Off = no map at all", 7, true },
         { L"exp_world", L"Try world sync", L"Doors, items, puzzles - may not work or crash", 8, false },   // 1.7.9: not CH3 (own sync module)
     };
@@ -222,7 +223,7 @@ enum { TAB_WORLD, TAB_PLAYERS, TAB_DISPLAY, SYNC_TABS };
 static int sync_tab(const SyncOpt& o) {
     std::wstring id = o.id;
     for (const wchar_t* t : { L"speedrun", L"auto_follow", L"respawn_at_friend", L"boost", L"hard_mode" }) if (id == t) return TAB_PLAYERS;
-    for (const wchar_t* t : { L"low_gfx", L"popups", L"minimap" }) if (id == t) return TAB_DISPLAY;
+    for (const wchar_t* t : { L"low_gfx", L"popups", L"activity_popups", L"minimap" }) if (id == t) return TAB_DISPLAY;
     return TAB_WORLD;
 }
 // map options (1.7.9, every chapter with the map): pictures per second and picture size (config map_hz / map_res)

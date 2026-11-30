@@ -23,6 +23,9 @@ local now = P.game_time
 --   sync_physics=true / sync_huggy=true
 local Cfg = (P and P.Config) or {}
 local ENABLE_POPUPS = Cfg.popups ~= false and Cfg.popups ~= "false"
+-- 1.8.2: launcher "Friend activity messages" (picked up / got a hand / reached a checkpoint); joined, died, cutscene
+-- and connection messages stay. A function: the speedrun preset may change the config after load.
+local function ACTIVITY() return Cfg.activity_popups == true or Cfg.activity_popups == "true" end   -- (off by default)
 -- Chapter 1: boxes, crates, toy blocks, chairs... are part of the puzzles and get pulled around a lot, so
 -- physics sync is on there unless config.txt says sync_physics=false
 -- (was on by default in Chapter 1 for a while: the games froze right after a player joined - suspected:
@@ -1216,7 +1219,7 @@ wrap("pfn", function(from, rest)
     if fn ~= "Add Stored Item In Inventory" then return end
     local raw = (args or ""):match("DisplayName[^=]*=([^,%s]+)")
     local item = raw and unesc(unesc(raw)):match("^s:(.*)$")
-    popup(("%s picked up %s"):format(pname(from), item and pretty(item) or "an item"))
+    if ACTIVITY() then popup(("%s picked up %s"):format(pname(from), item and pretty(item) or "an item")) end
 end)
 wrap("cfn", function(from, rest)
     -- Chapter 2: "PlayerInventoryComponent Collect3DInventoryItem|o:/Game/.../LudwigPoppyKey_Inventory_3DItem.LudwigPoppyKey_Inventory_3DItem_C"
@@ -1224,13 +1227,13 @@ wrap("cfn", function(from, rest)
     if fn ~= "Collect3DInventoryItem" then return end
     local cls = unesc(unesc(args or "")):match("%.([%w_]+)$") or ""
     local item = cls:gsub("_C$", ""):gsub("_Inventory_3DItem$", ""):gsub("_3DItem$", ""):gsub("_Inventory$", "")
-    popup(("%s picked up %s"):format(pname(from), item ~= "" and pretty(item) or "an item"))
+    if ACTIVITY() then popup(("%s picked up %s"):format(pname(from), item ~= "" and pretty(item) or "an item")) end
 end)
 wrap("hand", function(from, which)
-    popup(("%s got the %s hand"):format(pname(from), which == "R" and "red" or "blue"))
+    if ACTIVITY() then popup(("%s got the %s hand"):format(pname(from), which == "R" and "red" or "blue")) end
 end)
 wrap("rhand", function(from, n)
-    popup(("%s got the %s hand"):format(pname(from), tostring(n) == "1" and "green" or ("new (" .. tostring(n) .. ")")))
+    if ACTIVITY() then popup(("%s got the %s hand"):format(pname(from), tostring(n) == "1" and "green" or ("new (" .. tostring(n) .. ")"))) end
 end)
 -- cutscenes: when a level sequence starts in your game, your friends get "X is watching a cutscene" (so they
 -- know to wait). Native hook on the sequence player, registered once.
@@ -1307,7 +1310,7 @@ local last_cp = -100
 wrap("act", function(from, rest)
     if rest:find("Checkpoint", 1, true) and (rest:find(" Trigger Checkpoint", 1, true) or rest:find(" Save New Checkpoint", 1, true)) and now() - last_cp > 20 then
         last_cp = now()
-        popup("reached a checkpoint", "cp", pname(from))
+        if ACTIVITY() then popup("reached a checkpoint", "cp", pname(from)) end
     end
 end)
 table.insert(Handlers.join, function(id, name) popup("joined the game", "join", name or pname(id)) end)
@@ -2798,6 +2801,7 @@ if P.CHAPTER == 3 then
         if not D3.ok then return end
         if Game.loading then D3.false_at = nil; return end
         local alive = pawn:IsPlayerAlive()
+        if alive == false and P.CH3 and P.CH3.in_ending and P.CH3.in_ending() then alive = true end   -- (1.8.2)
         if alive == true then D3.seen_alive = true end
         if not D3.seen_alive then return end           -- (not alive yet while the game starts)
         -- one "not alive" sample is not a death (a cutscene / a load can flip it for a moment): it has to stay

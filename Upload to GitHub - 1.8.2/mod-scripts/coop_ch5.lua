@@ -165,6 +165,7 @@ end
 local LastPopup = {}
 local function popup_from(from, text)
     if not POPUPS or not P.popup then return end
+    if Cfg.activity_popups ~= true and Cfg.activity_popups ~= "true" then return end   -- 1.8.2: all of these are activity
     local now = os.clock()
     if (LastPopup[from] or -10) + 3 > now then return end      -- one per friend every 3 s
     LastPopup[from] = now

@@ -377,6 +377,8 @@ static const std::unordered_map<std::wstring, std::wstring>& de_table() {
         { L"Fewer shadows and effects = more fps on weak PCs", L"Weniger Schatten und Effekte = mehr fps auf schwachen PCs" },
         { L"On-screen messages", L"Meldungen im Spiel" },
         { L"Joined / died / teleport messages", L"Beigetreten / gestorben / Teleport-Meldungen" },
+        { L"Friend activity messages", L"Meldungen über Freunde" },
+        { L"\"... opened a door\", \"... reached a checkpoint\"", L"\"... hat eine Tür geöffnet\", \"... Checkpoint erreicht\"" },
         { L"Minimap", L"Minimap" },
         { L"Map", L"Karte" },
         { L"Minimap and big map. Off = no map at all", L"Minimap und große Karte. Aus = gar keine Karte" },

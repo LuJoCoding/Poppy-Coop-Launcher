@@ -249,6 +249,7 @@ local function what(id)
     return "switch"
 end
 local function popup_for(from, kind, val, id)
+    if not opt("activity_popups", false) then return end    -- 1.8.2: launcher "Friend activity messages" off
     if kind == "U" then
         local w = what(id)
         if not w then return end
@@ -947,7 +948,7 @@ local function apply_cp(map, id, from)
     CP.map, CP.id = map, id
     stats.applied = stats.applied + 1
     log("ch3: checkpoint %d -> %d (friend's)", cur, id)
-    if from then popup_from(from, "reached a checkpoint - you respawn there too", true, "cp") end
+    if from and opt("activity_popups", false) then popup_from(from, "reached a checkpoint - you respawn there too", true, "cp") end
     return true
 end
 local function send_cp(key, seq, id)
@@ -1696,8 +1697,67 @@ table.insert(P.Handlers.restart, reset_world)
 table.insert(P.Handlers.unload, reset_world)
 
 -- developer exec: P.CH3.dump(); P.CH3.reset() (coop_extra calls it after an in-place respawn)
+-- moving platforms (1.8.2) ----------------------------------------------------------------------------------------
+-- The Intro pistons loop on their own timeline in every world, so in two games they are out of step: a friend
+-- standing on one floated in the air (or stood inside it) in your game. While we stand on one, our state carries
+-- " B=<level:actor>,<height above it>" and the friend's game puts our figure that high above ITS piston
+-- (main.lua update_puppets via P.base_z). Only the height: the pistons only move up and down (both classes move
+-- their StaticMesh component - verified 2026-12-01, the player's BasedMovement base is that component).
+local BASE_CLS = { BP_Piston_C = true, BP_Piston_01_C = true }
+local BaseOut = { addr = nil, id = nil }
+table.insert(P.Handlers.state, function()
+    local pawn = Game.pawn
+    if Game.loading or not valid(pawn) then return "" end
+    -- (the BasedMovement property, not GetMovementBase(): that one logs an error every call while on no base)
+    local comp = try(function() return pawn.BasedMovement.MovementBase end)
+    if not valid(comp) then return "" end
+    local a = try(function() return comp:GetOwner() end)
+    if not valid(a) then return "" end
+    local addr = try(function() return a:GetAddress() end)
+    if addr ~= BaseOut.addr then
+        BaseOut.addr, BaseOut.id = addr, false
+        local cls = try(function() return a:GetClass():GetFName():ToString() end)
+        local cn = try(function() return comp:GetFName():ToString() end)
+        if BASE_CLS[cls] and cn == "StaticMesh" then BaseOut.id = obj_id(a) or false end
+    end
+    if not BaseOut.id then return "" end
+    -- (the piston actor stays put - its StaticMesh component is what moves)
+    local cl = try(function() return comp:K2_GetComponentLocation() end)
+    local pl = loc_of(pawn)
+    if not (cl and pl) then return "" end
+    return (" B=%s,%.0f"):format(BaseOut.id, pl.Z - cl.Z)
+end)
+-- the friend's platform in OUR world: its height now (nil = not here / not loaded)
+local BaseIn = { map = nil, path = {}, scan_at = -100 }
+P.base_z = function(id)
+    if BaseIn.map ~= Game.map then BaseIn.map, BaseIn.path, BaseIn.scan_at = Game.map, {}, -100 end
+    local path = BaseIn.path[id]
+    if path == nil then
+        if now() - BaseIn.scan_at < 5 then return nil end
+        BaseIn.scan_at = now()
+        for cls in pairs(BASE_CLS) do
+            for _, a in ipairs(try(function() return FindAllOf(cls) end) or {}) do
+                if valid(a) then
+                    local oid = obj_id(a)
+                    if oid then BaseIn.path[oid] = PathOf[oid] end
+                end
+            end
+        end
+        path = BaseIn.path[id]
+        if path == nil then BaseIn.path[id] = false; return nil end
+    end
+    if not path then return nil end
+    local a = try(StaticFindObject, path)
+    if not valid(a) then return nil end
+    local l = try(function() return a.StaticMesh:K2_GetComponentLocation() end)
+    return l and l.Z
+end
+
 P.CH3 = { Ledger = Ledger, Order = Order, stats = stats, Objs = function() return Objs end, reset = reset_world,
     tag_map = tag_map, LS = LS, Dome = Dome,
+    -- 1.8.2: CatNap is beaten and we are in the GPZ = the ending sequence (it sets the player "not alive" for its
+    -- fades: no death, no spectator camera there)
+    in_ending = function() return Game.map == M_GPZ and TagSeen ~= nil and TagSeen["Playtime.GPZ.CatnapDefeated"] == true end,
     dump = function()
         local n, m = 0, 0
         for _, o in pairs(Objs) do n = n + 1; if o.k == "mov" or o.k == "ride" then m = m + 1 end end

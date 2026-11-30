@@ -7,7 +7,7 @@ It's free to play, with no account needed. You just need the launcher.
 
 ## Download
 
-Download **`PoppyCoop_Launcher_1.8.1.zip`**
+Download **`PoppyCoop_Launcher_1.8.2.zip`**
 from this folder (or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
 
 Windows may show "Windows protected your PC" because the launcher isn't signed:
@@ -112,6 +112,13 @@ puzzle steps, inventory, item pickups, moving parts with sane values). Anything 
 - Rule of thumb: no engine errors in normal play. Each error leaks memory in UE4SS 3.0.1 and eventually crashes the game.
 
 ## Changelog
+
+### 1.8.2
+- **Fewer messages:** "... opened a door", "... reached a checkpoint" and similar are off now. Turn them on in the chapter settings (Display): **Friend activity messages**.
+- **The "PoppyCoop v... code" line only shows when the game starts**, not after every load.
+- **No more false "no connection" warning while your friend loads an area.**
+- **Chapter 3: your friend no longer floats in the air on the moving pistons at the start.**
+- **Chapter 3: no more white screen during the ending.**
 
 ### 1.8.1
 - **Chapter 3: everyone can finish the game now.** When one player beats CatNap, the others get the win too - the elevator takes them down to the ending without fighting him again.

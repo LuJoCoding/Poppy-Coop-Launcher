@@ -12,7 +12,7 @@
   Console (F10):  coop_status | coop_host [name] | coop_join <ip[:port]> [name] | coop_off
 ]]
 
-local VERSION = "1.8.1"   -- 1.8.0: CH3 checkpoints by story order (higher id = further), map auto brightness no longer reads pixels every capture (CH1/CH2 lag spikes), CH3 friend figure parts set only when moved, crash report version/log; 1.7.9: launcher map options (map_hz, map_res), 60 fps limit removed; 1.7.8: minimap (radar, key N, launcher switch), friend-frozen message, failed hooks never retried (UE4SS stack); 1.7.7: CH2 freezes (hooks spread, fewer), levers, button presses, catch-up kept at start, out-of-bounds, broken settings save, light repair; 1.7.5: Chapter 5 world sync (MushyMeow: levers, valves, scanners, doors, story progress), friend figures + colours in CH3-5, call param-count check, census speed-up; 1.7.4: CH1 tapes + VHS players shared, two-hand scanners, settings check with friends, start banner, F6 debounce; 1.7.3: CH1 power puzzles live only (teleport back), MAF levers pulled, hallway+storage loaded for friends, bg_levels off in CH1; 1.7.2: launcher update list, friends invite + direct join; 1.7.1: CH1 area loading shared again, Huggy chase start local, load-time level events not shared (teleports), breakers (blue + inventory), pickups verified; 1.7.0: CH1 MAF tubes, no door-close/streaming sharing, spawned pickups, team hands, flashlight key F, local host auto-join, crouch figure, world-reload crash; 1.6.9: CH1 Load Game -> team checkpoint, breaker colours, Huggy key + pickups gone for all (also speedrun), MAF vent door; CH2 hook crash fix; 1.6.8: CH1 Storage breakers synced (layout + pickups), GrabPack box not synced; 1.6.7: CH1 crash at the Steam Hallway (Storage loading): level slots by path, assets re-found; 1.6.6: CH1 power room short circuit + power puzzle sync, stale part crash; 1.6.5: CH1 crash on area streaming, scanner sync with power, New Game resets poses, CH2 furnace doors; 1.6.4: crash fixes on level changes, CH1 hand scanners live, code door, New Game; 1.5.6: Chapter 1 speedrun mode, shared checkpoints (Load Game -> furthest), keys and doors fixed; 1.5.5: merge of 1.5.0 (ch3-5 experimental, several games per PC) with chat menu/text boxes/solid friends/commands; 1.4.9: status key F11 (F10 is the console); 1.4.8: level-script lever sync, checkpoint follow, census perf, CH2 hand pose; 1.4.1: scan performance; 1.4.0: Launcher 3, CH2 props/minigames; 1.3.5: Chapter 1 pose/puzzle sync, crash fixes for streamed-out levels
+local VERSION = "1.8.2"   -- 1.8.0: CH3 checkpoints by story order (higher id = further), map auto brightness no longer reads pixels every capture (CH1/CH2 lag spikes), CH3 friend figure parts set only when moved, crash report version/log; 1.7.9: launcher map options (map_hz, map_res), 60 fps limit removed; 1.7.8: minimap (radar, key N, launcher switch), friend-frozen message, failed hooks never retried (UE4SS stack); 1.7.7: CH2 freezes (hooks spread, fewer), levers, button presses, catch-up kept at start, out-of-bounds, broken settings save, light repair; 1.7.5: Chapter 5 world sync (MushyMeow: levers, valves, scanners, doors, story progress), friend figures + colours in CH3-5, call param-count check, census speed-up; 1.7.4: CH1 tapes + VHS players shared, two-hand scanners, settings check with friends, start banner, F6 debounce; 1.7.3: CH1 power puzzles live only (teleport back), MAF levers pulled, hallway+storage loaded for friends, bg_levels off in CH1; 1.7.2: launcher update list, friends invite + direct join; 1.7.1: CH1 area loading shared again, Huggy chase start local, load-time level events not shared (teleports), breakers (blue + inventory), pickups verified; 1.7.0: CH1 MAF tubes, no door-close/streaming sharing, spawned pickups, team hands, flashlight key F, local host auto-join, crouch figure, world-reload crash; 1.6.9: CH1 Load Game -> team checkpoint, breaker colours, Huggy key + pickups gone for all (also speedrun), MAF vent door; CH2 hook crash fix; 1.6.8: CH1 Storage breakers synced (layout + pickups), GrabPack box not synced; 1.6.7: CH1 crash at the Steam Hallway (Storage loading): level slots by path, assets re-found; 1.6.6: CH1 power room short circuit + power puzzle sync, stale part crash; 1.6.5: CH1 crash on area streaming, scanner sync with power, New Game resets poses, CH2 furnace doors; 1.6.4: crash fixes on level changes, CH1 hand scanners live, code door, New Game; 1.5.6: Chapter 1 speedrun mode, shared checkpoints (Load Game -> furthest), keys and doors fixed; 1.5.5: merge of 1.5.0 (ch3-5 experimental, several games per PC) with chat menu/text boxes/solid friends/commands; 1.4.9: status key F11 (F10 is the console); 1.4.8: level-script lever sync, checkpoint follow, census perf, CH2 hand pose; 1.4.1: scan performance; 1.4.0: Launcher 3, CH2 props/minigames; 1.3.5: Chapter 1 pose/puzzle sync, crash fixes for streamed-out levels
 local UEHelpers = require("UEHelpers")
 
 -- Crash fix (2026-11-16): UE4SS's UEHelpers caches the PlayerController across level loads and then calls
@@ -1784,7 +1784,8 @@ local function parse_state(s)
     end
     return { x = tonumber(x), y = tonumber(y), z = tonumber(z), yaw = tonumber(yaw), pitch = tonumber(pitch),
              flags = tonumber(flags), map = map, color = colour, hands = hands,
-             cp = tonumber(s:match(" C=(%-?%d+)")) }        -- checkpoint the sender's world is at (coop_world)
+             cp = tonumber(s:match(" C=(%-?%d+)")),         -- checkpoint the sender's world is at (coop_world)
+             base = s:match(" B=([%w_:]+),%-?%d+"), bdz = tonumber(s:match(" B=[%w_:]+,(%-?%d+)")) }   -- (coop_ch3 platforms)
 end
 
 ------------------------------------------------------------ Chapter 1 GrabPack figure
@@ -2234,7 +2235,9 @@ local function update_puppets(dt)
             local age = game_time - pl.state_time
             local P2 = _G.PoppyCoop
             -- 1.7.8: a paused game sends nothing either - the friend's mod says "pause 1" first (coop_extra)
-            if age > 5 and not pl.stale_said then
+            -- 1.8.2: 20 s (was 5): an area load freezes the friend's game ~5-10 s and nothing can be sent before
+            -- it (the mod only sees a load when it is over) - that is no lost connection. Pause menu: 5 s.
+            if age > (pl.paused and 5 or 20) and not pl.stale_said then
                 pl.stale_said = true
                 log("%s: no updates for %.0f s%s", tostring(pl.name), age, pl.paused and " (pause menu)" or "")
                 if P2 and P2.popup then pcall(P2.popup, pl.paused and "is in the pause menu"
@@ -2302,6 +2305,12 @@ local function update_puppets(dt)
                 log("spawned puppet for %s (%s%s%s)", pl.name or id, valid(p.parts[3]) and "ok" or "FAILED", grab and ", real GrabPack" or "", mann and ", mannequin" or "")
             end
             if not p then goto next_player end      -- figure assets still loading
+            -- 1.8.2: on a moving platform (coop_ch3: the Intro pistons run out of step between two games) - the
+            -- figure stands that high above OUR copy of it, not at the height it has in the friend's game
+            if st.base and st.bdz and _G.PoppyCoop.base_z then
+                local bz = _G.PoppyCoop.base_z(st.base)
+                if bz then st.z = bz + st.bdz end
+            end
             p.tgt = st
             local c = p.cur
             local dx, dy, dz = st.x - c.x, st.y - c.y, st.z - c.z
@@ -3898,12 +3907,14 @@ Coop.on("cfg", function(from, s)
     end
 end)
 
--- a short line when the game starts: mod version and the room code (once per map, so not after every death)
+-- a short line when the game starts: mod version and the room code (1.8.2: once per game start - it came after
+-- every area load / checkpoint reload before)
 table.insert(Handlers.tick, function(_, have)
-    if not have or Game.map == Net.banner_map then Net.banner_at = nil; return end
+    if Net.banner_done then return end
+    if not have then Net.banner_at = nil; return end
     Net.banner_at = Net.banner_at or game_time + 2.5
     if game_time < Net.banner_at then return end
-    Net.banner_map, Net.banner_at = Game.map, nil
+    Net.banner_done, Net.banner_at = true, nil
     local P2 = _G.PoppyCoop
     local room = tostring(Config.room or ""):upper()
     if P2 and P2.popup then
