@@ -9,8 +9,8 @@ It's free to play, with no account needed. You just need the launcher.
 
 ## Download
 
-Download the latest **[`PoppyCoop_Launcher_1.8.0.zip`](Upload%20to%20GitHub%20-%201.8.0/PoppyCoop_Launcher_1.8.0.zip)**
-(folder `Upload to GitHub - 1.8.0`, or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
+Download the latest **[`PoppyCoop_Launcher_1.8.1.zip`](Upload%20to%20GitHub%20-%201.8.1/PoppyCoop_Launcher_1.8.1.zip)**
+(folder `Upload to GitHub - 1.8.1`, or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
 
 Windows may show "Windows protected your PC" because the launcher isn't signed:
 click **More info → Run anyway**. The same exe also runs on Linux / Steam Deck through Proton.
@@ -114,6 +114,10 @@ puzzle steps, inventory, item pickups, moving parts with sane values). Anything 
 - Rule of thumb: no engine errors in normal play. Each error leaks memory in UE4SS 3.0.1 and eventually crashes the game.
 
 ## Changelog
+
+### 1.8.1
+- **Chapter 3: everyone can finish the game now.** When one player beats CatNap, the others get the win too - the elevator takes them down to the ending without fighting him again.
+- **Chapter 3: the elevator in CatNap's arena no longer leaves without you** - each player presses their own button.
 
 ### 1.8.0
 - **Chapter 3: checkpoints are shared properly now.** If your friend is further ahead, you get their checkpoint - nobody gets set back.

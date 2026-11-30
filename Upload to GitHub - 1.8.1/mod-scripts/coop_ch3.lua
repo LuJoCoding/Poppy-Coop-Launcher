@@ -690,6 +690,9 @@ end
 -- a few steps; that class is looked up again on the next step until it is done).
 -- is this lookup needed now? (a class switched off, or one that only exists in other areas, costs no step)
 local Excluded = {}   -- class -> logged once (a ReceiverBase that is no battery receiver)
+-- single objects that are never synced: the Final arena's elevator button sends whoever presses it down to the
+-- ending - pressed for a friend it would leave without them (each player presses their own)
+local NO_SYNC = { ["MP_FinalEncounter_Functionality:BP_InteractableButton_C_0"] = true }
 local function kind_on(kind)
     if kind.maps and not kind.maps[Game.map] then return false end
     if kind.k == "item" then return opt("sync_inventory") or opt("sync_destroy") end
@@ -733,6 +736,7 @@ local function scan_step()
                     budget = budget - 1
                     local short, cls
                     id, short, cls = obj_id(a)
+                    if id and NO_SYNC[id] then id = false end
                     if id and kind.allow and not kind.allow[cls] then
                         if cls and not Excluded[cls] then
                             Excluded[cls] = true
@@ -804,9 +808,15 @@ local Session = { tags_read = false }
 -- The allow-list keeps cutscene / chase / UI tags local, so the delegate can't start those for the friend.
 -- Revokes are NOT applied on the friends (only recorded, so the tag isn't given again later): the game removes
 -- its own state tags when it moves on, and a remote revoke could undo progress or restart something.
-local function apply_tag(t, v)
+-- tags that are also needed in another area than the one in their name. The CatNap win is a GPZ tag, but the
+-- Final arena's elevator down to the ending checks it (verified 2026-11-30: tag granted live in the Final -> the
+-- elevator button works without fighting there). Only while no boss fight runs in this world.
+local TAG_ALSO = { ["Playtime.GPZ.CatnapDefeated"] = M_FIN }
+local function apply_tag(t, v, from)
     if v ~= "1" or state_tag(t) then return true end
-    if tag_map(t) ~= Game.map then return true end          -- another area: applied when we get there
+    local also = TAG_ALSO[t] == Game.map
+    if tag_map(t) ~= Game.map and not also then return true end   -- another area: applied when we get there
+    if also and lock_state() ~= false then return false end      -- boss fight / level script not read yet: later
     local gs = game_state()
     if not gs or TagSeen == nil then return false end
     if TagSeen[t] then return true end
@@ -816,6 +826,7 @@ local function apply_tag(t, v)
     TagSeen[t] = true
     stats.applied = stats.applied + 1
     log("ch3: friend's story tag + %s", t)
+    if also then popup_from(from, "beat CatNap - the elevator takes you to the ending now", true) end
     return true
 end
 local function read_tags(gs, tnow)
@@ -843,7 +854,7 @@ local function read_tags(gs, tnow)
         Session.tags_read = true
         for _, key in ipairs(Order) do
             local t = key:match("^G (.+)$")
-            if t and wanted_tag(t) then apply_tag(t, Ledger[key]) end
+            if t and wanted_tag(t) and apply_tag(t, Ledger[key]) == false then Pending[#Pending + 1] = key end
         end
         return
     end
@@ -1475,7 +1486,7 @@ Coop.on(EVENT, function(from, payload)
 end)
 
 local function handle(kind, val, id, from)   -- true = done, false = try again later
-    if kind == "G" then return apply_tag(id, val) end
+    if kind == "G" then return apply_tag(id, val, from) end
     if kind == "I" then return apply_item(id, tonumber(val) or 0) end
     if kind == "C" then local _, cid = cp_val(val); return apply_cp(id, cid, from) end
     return true
