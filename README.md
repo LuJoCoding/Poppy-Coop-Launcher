@@ -9,8 +9,8 @@ It's free to play, with no account needed. You just need the launcher.
 
 ## Download
 
-Download the latest **[`PoppyCoop_Launcher_1.8.2.zip`](Upload%20to%20GitHub%20-%201.8.2/PoppyCoop_Launcher_1.8.2.zip)**
-(folder `Upload to GitHub - 1.8.2`, or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
+Download the latest **[`PoppyCoop_Launcher_1.8.3.zip`](Upload%20to%20GitHub%20-%201.8.3/PoppyCoop_Launcher_1.8.3.zip)**
+(folder `Upload to GitHub - 1.8.3`, or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
 
 Windows may show "Windows protected your PC" because the launcher isn't signed:
 click **More info → Run anyway**. The same exe also runs on Linux / Steam Deck through Proton.
@@ -114,6 +114,12 @@ puzzle steps, inventory, item pickups, moving parts with sane values). Anything 
 - Rule of thumb: no engine errors in normal play. Each error leaks memory in UE4SS 3.0.1 and eventually crashes the game.
 
 ## Changelog
+
+### 1.8.3
+- **Report bugs right from the launcher:** press **Report a bug** on a chapter page, describe what happened and send it - your log goes along automatically, straight to our Discord.
+- **"What's new" only shows on a chapter's main page**, not in the menus.
+- **The launcher opens bigger**, so the chapter name never runs under the buttons.
+- **Chapter 5 is marked TEST** - it's still being tested.
 
 ### 1.8.2
 - **Fewer messages:** "... opened a door", "... reached a checkpoint" and similar are off now. Turn them on in the chapter settings (Display): **Friend activity messages**.

@@ -14,7 +14,7 @@
 #include <cmath>
 
 // ------------------------------------------------------------------ messages from worker threads
-enum { WM_APP_PROGRESS = WM_APP + 1, WM_APP_INSTALLED, WM_APP_PROBE, WM_APP_UPDATE, WM_APP_SELFUPD, WM_APP_MINSIZE, WM_APP_CRASHSENT, WM_APP_FRIENDS };
+enum { WM_APP_PROGRESS = WM_APP + 1, WM_APP_INSTALLED, WM_APP_PROBE, WM_APP_UPDATE, WM_APP_SELFUPD, WM_APP_MINSIZE, WM_APP_CRASHSENT, WM_APP_FRIENDS, WM_APP_BUGSENT };
 static bool g_updating = false;
 static bool g_autoupd = true;      // Launcher settings: "Automatic updates" (ini Launcher AutoUpdate)
 static int g_crashrep = -1;        // Launcher settings: "Send crash reports" (ini CrashReports): -1 not asked yet, 0 no, 1 yes
@@ -194,6 +194,24 @@ static const std::unordered_map<std::wstring, std::wstring>& de_table() {
         { L"GAME LOG", L"SPIEL-LOG" },
         { L"Copy for Discord", L"Für Discord kopieren" },
         { L"Copied - paste it in Discord (Ctrl+V).", L"Kopiert - in Discord einfügen (Strg+V)." },
+        { L"Report a bug with this log", L"Bug mit diesem Log melden" },
+        { L"Report a bug", L"Bug melden" },
+        { L"The newest session is chosen. Another one: pick it on the Logs page.", L"Die neueste Spielsitzung ist ausgewählt. Eine andere: auf der Logs-Seite auswählen." },
+        { L"Choose another log", L"Anderes Log wählen" },
+        { L"No log yet - play this chapter once, then it is sent along.", L"Noch kein Log - spiel das Kapitel einmal, dann wird es mitgeschickt." },
+        { L"WHAT HAPPENED?", L"WAS IST PASSIERT?" },
+        { L"Where were you, what did you do, what went wrong? (English or German)", L"Wo warst du, was hast du gemacht, was ging schief? (Deutsch oder Englisch)" },
+        { L"YOUR DISCORD NAME (OPTIONAL, SO WE CAN ASK YOU)", L"DEIN DISCORD-NAME (OPTIONAL, FÜR RÜCKFRAGEN)" },
+        { L"e.g. name", L"z.B. name" },
+        { L"Sent to the PoppyCoop developers' Discord: your text, this log (user names removed), mod version, chapter and your Windows version.", L"Geht an den Discord der PoppyCoop-Entwickler: dein Text, dieses Log (ohne Benutzernamen), Mod-Version, Kapitel und deine Windows-Version." },
+        { L"Send report", L"Bericht senden" },
+        { L"Sending...", L"Wird gesendet..." },
+        { L"Discard", L"Verwerfen" },
+        { L"Please describe what happened (a few words at least).", L"Bitte beschreib kurz, was passiert ist." },
+        { L"You just sent a report - wait a minute before the next one.", L"Du hast gerade einen Bericht geschickt - warte eine Minute." },
+        { L"Bug report sent - thanks! We'll look at it.", L"Bug-Bericht gesendet - danke! Wir schauen ihn uns an." },
+        { L"Too many reports from your connection - try again in an hour.", L"Zu viele Berichte von deiner Verbindung - versuch es in einer Stunde nochmal." },
+        { L"Sending failed - check your internet, or use Report zip and send it in Discord.", L"Senden fehlgeschlagen - prüf dein Internet oder nimm Report-Zip und schick es in Discord." },
         { L"Report zip", L"Bericht-Zip" },
         { L"Couldn't make the zip - use Copy for Discord or Open folder.", L"Zip ging nicht - nimm Für Discord kopieren oder Ordner öffnen." },
         { L"PoppyCoop_report.zip is on your desktop - send it to us.", L"PoppyCoop_report.zip liegt auf deinem Desktop - schick sie uns." },
@@ -419,7 +437,7 @@ static const std::unordered_map<std::wstring, std::wstring>& de_table() {
         { L"How the launcher looks, plus a few extras.", L"Wie der Launcher aussieht, plus ein paar Extras." },
         { L"Explore the abandoned toy factory together. Doors, power, puzzles, items, pullable objects and loaded areas are shared with everyone in your room.", L"Erkundet zusammen die verlassene Spielzeugfabrik. Türen, Strom, Rätsel, Gegenstände, ziehbare Objekte und geladene Bereiche werden mit allen im Raum geteilt." },
         { L"Explore the Game Station together. Doors, keys and items, power, checkpoints, pullable objects and loaded areas are shared - and Musical Memory and Whack-a-Wuggy are played together.", L"Erkundet zusammen die Game Station. Türen, Schlüssel und Gegenstände, Strom, Hebel und ziehbare Objekte werden geteilt - Musical Memory und Whack-a-Wuggy spielt ihr zusammen." },
-        { L"Beta: you see each other, and levers, valves, hand scanners, doors, picked-up items and story progress are shared. Some puzzles and chases aren't yet.", L"Beta: ihr seht euch, und Hebel, Ventile, Handscanner, Türen, aufgehobene Gegenstände und Story-Fortschritt werden geteilt. Manche Rätsel und Verfolgungen noch nicht." },
+        { L"Test: you see each other, and levers, valves, hand scanners, doors, picked-up items and story progress are shared. Some puzzles and chases aren't yet.", L"Test: ihr seht euch, und Hebel, Ventile, Handscanner, Türen, aufgehobene Gegenstände und Story-Fortschritt werden geteilt. Manche Rätsel und Verfolgungen noch nicht." },
         { L"Beta: you see each other with GrabPack hands, with minimap, teleport, ping and chat. Doors, levers, hand scanners, power, story progress, items and checkpoints are shared. Some puzzles aren't yet.", L"Beta: ihr seht euch mit GrabPack-Händen, mit Minimap, Teleport, Markieren und Chat. Türen, Hebel, Handscanner, Strom, Story-Fortschritt, Gegenstände und Checkpoints werden geteilt. Manche Rätsel noch nicht." },
         { L"Try Chapter 4: you see each other, but doors, puzzles and items aren't shared.", L"Kapitel 4 testen: ihr seht euch, Türen/Rätsel/Items noch nicht geteilt." },
         { L"Experimental chapters are on - pick Chapter 4 on the left.", L"Experimentelle Kapitel sind an - wähle links Kapitel 4." },
@@ -440,7 +458,7 @@ struct NewsItem { bool old; const wchar_t* title; const wchar_t* text; const wch
 enum { TIMER_POLL = 1, TIMER_CARET = 2, TIMER_ANIM = 3, TIMER_PROBE = 4, TIMER_MINSIZE = 5, TIMER_SPLIT = 6 };
 
 // ------------------------------------------------------------------ state
-enum class Page { Welcome, Chapter, Settings, Profile, App, Servers, Friends, Logs, News };
+enum class Page { Welcome, Chapter, Settings, Profile, App, Servers, Friends, Logs, News, Bug };
 
 static HWND g_wnd;
 static Profile g_prof;
@@ -461,6 +479,8 @@ static bool g_running[8] = {};
 static std::vector<DWORD> g_pids[8];          // 1.7.8: game processes per chapter (poll timer) - close buttons
 static ULONGLONG g_closing_until = 0;          // "CLOSING..." on the play button after Close
 static Page g_news_back = Page::Chapter;      // page to go back to from the news page
+// 1.8.3: the "What's new" button is only on a chapter's main page (not on settings, logs, friends, ...)
+static void open_news();
 static std::vector<LogEntry> g_logs;         // Logs page: sessions + crashes of the selected chapter (read when opened)
 static int g_log_sel = 0;
 static int g_log_scroll = 0;                 // log preview: lines scrolled up from the end
@@ -487,6 +507,15 @@ static void log_scroll(int d) {
 static int g_capture = -1;                   // key row waiting for a key press (settings page)
 static bool g_confirm_uninstall = false;
 static std::wstring g_edit_name;             // profile page buffer
+// bug report page (1.8.3): opened from the Logs page with the selected session
+static std::wstring g_bug_text, g_bug_contact;
+static LogEntry g_bug_log;
+static int g_bug_ch = 0;                      // index in g_ch
+static bool g_bug_sending = false;
+static void open_bug_report();
+static int g_bug_back = 0;                    // page to go back to: 0 Logs, 1 Chapter
+static ULONGLONG g_bug_last = 0;              // GetTickCount64 of the last sent report (local cooldown)
+static const ULONGLONG BUG_COOLDOWN_MS = 60 * 1000;
 static int g_view = 0;
 // servers (Servers page): built-in relay + "host on this PC" + the player's own entries
 static std::vector<Server> g_servers;
@@ -733,8 +762,10 @@ static void badge(int x, int y, const wchar_t* label) {
     std::wstring t = tr(label ? label : L"SOON");
     int w = text_w(t, F_SMALL) + 14;
     RECT r = R(x, y, w, 18);
-    fill(r, mix(c, C_BG, 0.75), 9);
-    text(r, t, F_SMALL, c, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    // TEST (1.8.3): colours swapped against BETA - solid orange with dark text, so the two can't be mixed up
+    bool test = label && wcscmp(label, L"TEST") == 0;
+    fill(r, test ? c : mix(c, C_BG, 0.75), 9);
+    text(r, t, F_SMALL, test ? C_BG : c, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
 
 // ------------------------------------------------------------------ actions
@@ -1372,8 +1403,17 @@ static void draw_play_bar(Chapter& c, int y) {
 static void draw_chapter(int h) {
     Chapter& c = cur();
     text(R(MX, 28, 300, 18), tr(L"CHAPTER ") + std::to_wstring(c.num), F_SMALL, acc_text(), DT_LEFT | DT_SINGLELINE);
-    text(R(MX, 46, MW - 280, 40), c.title, F_H1, C_TEXT, DT_LEFT | DT_SINGLELINE);
-    badge(MX + text_w(c.title, F_H1) + 14, 60, badge_of(c));
+    // 1.8.3: the title must not run under the buttons on the right (Report a bug / Logs / Settings): a smaller
+    // font when it doesn't fit, "..." as the last resort
+    {
+        const wchar_t* bl = badge_of(c);
+        const int bw = text_w(tr(bl ? bl : L"SOON"), F_SMALL) + 14;
+        const int room = MW - (FEATURE_ONLINE ? 360 : 230) - 12 - bw - 14;   // buttons, gap, badge
+        HFONT tf = text_w(c.title, F_H1) <= room ? F_H1 : F_BIG;
+        int tw = std::min(text_w(c.title, tf), room);
+        text(R(MX, 46, tw + 2, 40), c.title, tf, C_TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+        badge(MX + tw + 14, 60, badge_of(c));
+    }
     if (!playable(c)) {
         g_view = 1;
         RECT card = R(MX, 110, MW, 150);
@@ -1394,7 +1434,8 @@ static void draw_chapter(int h) {
                  && (!inst_ver(c).empty() || setup_done(c));
     if (ready) {
         button(MX + MW - 130, 50, 130, 36, tr(L"Settings"), Btn::Ghost, [] { g_page = Page::Settings; g_focus = {}; g_capture = -1; g_confirm_uninstall = false; });
-        button(MX + MW - 250, 50, 110, 36, tr(L"Logs"), Btn::Ghost, [] { open_logs(); });
+        button(MX + MW - 230, 50, 90, 36, tr(L"Logs"), Btn::Ghost, [] { open_logs(); });
+        if (FEATURE_ONLINE) button(MX + MW - 360, 50, 120, 36, tr(L"Report a bug"), Btn::Ghost, [] { open_bug_report(); });
     }
     text(R(MX, 98, MW, 44), tr(c.blurb), F_SMALL, C_DIM);
     if (!ready) { draw_setup(c, 152); return; }
@@ -1722,7 +1763,7 @@ static void draw_logs(int h) {
     int y = top + 14;
     text(R(PX + 18, y, PW - 36, 18), e.running ? tr(L"LIVE LOG") : !e.crash_dir.empty() ? tr(L"CRASH") : tr(L"GAME LOG"), F_SMALL, !e.crash_dir.empty() ? C_BAD : acc_text(), DT_LEFT | DT_SINGLELINE);
     y += 24;
-    const int LH = 17, bottom = top + PH - 96;
+    const int LH = 17, bottom = top + PH - (FEATURE_ONLINE ? 136 : 96);
     if (!e.crash_msg.empty()) {
         size_t p = 0;
         for (int n = 0; p < e.crash_msg.size() && n < 6 && y < bottom; n++) {
@@ -1764,11 +1805,16 @@ static void draw_logs(int h) {
     int by = top + PH - 84, bw = (PW - 36 - 10) / 2;
     int idx = g_sel;
     LogEntry ent = e;
+    if (FEATURE_ONLINE)
+        button(PX + 18, by - 48, PW - 36, 36, tr(L"Report a bug with this log"), Btn::Primary, [idx, ent] {
+            g_bug_log = ent; g_bug_ch = idx; g_page = Page::Bug; g_capture = -1; g_bug_back = 0;
+            g_focus = { &g_bug_text, BUG_TEXT_MAX, false }; g_caret_on = true;
+        });
     button(PX + 18, by, bw, 32, tr(L"Copy for Discord"), Btn::Secondary, [idx, ent] {
         copy_text(log_report_text(g_ch[idx], ent));
         toast(tr(L"Copied - paste it in Discord (Ctrl+V)."));
     });
-    button(PX + 28 + bw, by, bw, 32, tr(L"Report zip"), Btn::Primary, [idx, ent] {
+    button(PX + 28 + bw, by, bw, 32, tr(L"Report zip"), FEATURE_ONLINE ? Btn::Secondary : Btn::Primary, [idx, ent] {
         std::wstring log = ent.path.empty() ? bin_dir(g_ch[idx]) + L"\\ue4ss\\UE4SS.log" : ent.path;
         std::wstring zip = make_report_zip(g_ch[idx], log, ent.crash_dir);
         if (zip.empty()) { toast(tr(L"Couldn't make the zip - use Copy for Discord or Open folder.")); return; }
@@ -1785,7 +1831,101 @@ static void draw_logs(int h) {
     });
 }
 
+// ------------------------------------------------------------------ bug report page
+// The player describes what happened; sent with the chosen session's log (and its crash report) to the developers'
+// Discord through the report worker (crashreport.h send_bug_report). Nothing is sent without pressing Send.
+
+// multi-line text box (word wrapped; Enter = new line); longer text scrolls so the end (the caret) stays visible
+static void textarea(int x, int y, int w, int h, std::wstring* value, size_t max, const std::wstring& placeholder) {
+    RECT r = R(x, y, w, h);
+    bool focused = g_focus.value == value;
+    double ft = anim(akey(7, x, y), focused ? 1.0 : 0.0, 16), ht = anim(akey(8, x, y), hover(r) ? 1.0 : 0.0, 16);
+    fill(r, C_BG, 8);
+    frame(r, mix(mix(C_LINE, C_DIM, ht), accent(), ft), 8, ft > 0.5 ? 2 : 1);
+    RECT tr_ = { r.left + S(14), r.top + S(10), r.right - S(14), r.bottom - S(10) };
+    if (value->empty() && !focused) text(tr_, placeholder, F_BODY, mix(C_DIM, C_BG, 0.3));
+    else {
+        std::wstring t = *value + (focused && g_caret_on ? L"|" : L"");
+        SelectObject(g_dc, F_BODY);
+        RECT calc = { 0, 0, tr_.right - tr_.left, 0 };
+        DrawTextW(g_dc, t.c_str(), (int)t.size(), &calc, DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_CALCRECT | DT_NOPREFIX);
+        int over = std::max(0L, (calc.bottom - calc.top) - (tr_.bottom - tr_.top));
+        int saved = SaveDC(g_dc);
+        IntersectClipRect(g_dc, tr_.left, tr_.top, tr_.right, tr_.bottom);
+        RECT d = { tr_.left, tr_.top - over, tr_.right, tr_.bottom };
+        text(d, t, F_BODY, C_TEXT, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_EDITCONTROL);
+        RestoreDC(g_dc, saved);
+    }
+    std::wstring cnt = std::to_wstring(value->size()) + L" / " + std::to_wstring(max);
+    text(R(x + w - 110, y + h + 4, 110, 16), cnt, F_SMALL, value->size() >= max ? C_WARN : C_DIM, DT_RIGHT | DT_SINGLELINE);
+    click(r, [=] { g_focus = { value, max, false }; g_caret_on = true; });
+}
+
+// from the chapter page: the newest session's log (pick another one on the Logs page); without logs, text only
+static void open_bug_report() {
+    open_logs();
+    g_bug_log = g_logs.empty() ? LogEntry() : g_logs[0];
+    g_bug_ch = g_sel; g_page = Page::Bug; g_capture = -1; g_bug_back = 1;
+    g_focus = { &g_bug_text, BUG_TEXT_MAX, false }; g_caret_on = true;
+}
+static void leave_bug() { g_page = g_bug_back == 1 ? Page::Chapter : Page::Logs; g_focus = {}; }
+
+static void send_bug() {
+    std::wstring t = g_bug_text;
+    while (!t.empty() && (t.back() == L' ' || t.back() == L'\n')) t.pop_back();
+    if (t.size() < 10) { toast(tr(L"Please describe what happened (a few words at least).")); return; }
+    if (g_bug_sending) return;
+    if (g_bug_last && GetTickCount64() - g_bug_last < BUG_COOLDOWN_MS) { toast(tr(L"You just sent a report - wait a minute before the next one.")); return; }
+    g_bug_sending = true;
+    const Chapter& ch = g_ch[g_bug_ch];
+    std::wstring os = system_summary();
+    std::string ver = utf8(g_bug_log.version.empty() ? (inst_ver(ch).empty() ? std::wstring(MOD_VERSION) : inst_ver(ch)) : g_bug_log.version);
+    std::thread([w = g_wnd, num = ch.num, log = g_bug_log.path, crash = g_bug_log.crash_dir, ver, t, who = g_bug_contact, os] {
+        std::string err;
+        bool ok = send_bug_report(num, log, crash, ver, t, who, os, err);
+        PostMessageW(w, WM_APP_BUGSENT, ok ? 1 : 0, (LPARAM)new std::string(err));
+    }).detach();
+}
+
+static void draw_bug(int h) {
+    Chapter& c = cur();
+    button(MX, 26, 96, 32, tr(L"\x2039  Back"), Btn::Ghost, [] { leave_bug(); });
+    text(R(MX + 112, 28, MW - 112, 30), tr(L"Report a bug") + L"  -  " + tr(L"Chapter ") + std::to_wstring(c.num), F_BIG, C_TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    RECT card = R(MX, 76, MW, h - 76 - 24);
+    fill(card, C_CARD, 14);
+    int x = MX + 24, w = MW - 48, y = 96;
+    text(R(x, y, w, 18), tr(L"LOG"), F_SMALL, acc_text(), DT_LEFT | DT_SINGLELINE);
+    y += 22;
+    bool nolog = g_bug_log.path.empty() && g_bug_log.crash_dir.empty();
+    std::wstring lt = nolog ? tr(L"No log yet - play this chapter once, then it is sent along.") : log_title(g_bug_log);
+    std::wstring ls = nolog ? L"" : !g_bug_log.crash_dir.empty() && !g_bug_log.path.empty() ? tr(L"Crashed") + L"  -  " + log_sub(g_bug_log) : log_sub(g_bug_log);
+    text(R(x, y, w, 22), lt + (ls.empty() ? L"" : L"   " + ls), F_BOLD, g_bug_log.crash_dir.empty() ? C_TEXT : C_BAD, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+    y += 26;
+    if (!nolog) {
+        text(R(x, y, w - 170, 18), tr(L"The newest session is chosen. Another one: pick it on the Logs page."), F_SMALL, C_DIM, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+        button(x + w - 160, y - 30, 160, 30, tr(L"Choose another log"), Btn::Ghost, [] { g_bug_back = 0; g_page = Page::Logs; g_focus = {}; });
+    }
+    y += 32;
+    text(R(x, y, w, 18), tr(L"WHAT HAPPENED?"), F_SMALL, acc_text(), DT_LEFT | DT_SINGLELINE);
+    y += 22;
+    int ah = std::max(90, std::min(220, h - y - 190));
+    textarea(x, y, w, ah, &g_bug_text, BUG_TEXT_MAX, tr(L"Where were you, what did you do, what went wrong? (English or German)"));
+    y += ah + 28;
+    text(R(x, y, w, 18), tr(L"YOUR DISCORD NAME (OPTIONAL, SO WE CAN ASK YOU)"), F_SMALL, acc_text(), DT_LEFT | DT_SINGLELINE);
+    y += 22;
+    textbox(x, y, std::min(w, 360), 40, &g_bug_contact, BUG_CONTACT_MAX, false, tr(L"e.g. name"), F_BODY);
+    y += 52;
+    text(R(x, y, w, 36), tr(L"Sent to the PoppyCoop developers' Discord: your text, this log (user names removed), mod version, chapter and your Windows version."), F_SMALL, C_DIM);
+    y += 42;
+    button(x, y, 200, 38, g_bug_sending ? tr(L"Sending...") : tr(L"Send report"), Btn::Primary, [] { send_bug(); }, !g_bug_sending);
+    button(x + 212, y, 130, 38, tr(L"Discard"), Btn::Ghost, [] { g_bug_text.clear(); leave_bug(); });
+}
+
 // ------------------------------------------------------------------ what's new page
+static void open_news() {
+    if (g_page != Page::News) g_news_back = g_page;
+    g_page = Page::News; g_focus = {}; g_capture = -1;
+}
 // Every update with its changes (release/notes, built in by tools/gen_news.py): the list on the left, the selected
 // update's changes on the right - like the Logs page. Wheel / arrow keys pick an update, the wheel over the
 // changes scrolls them.
@@ -2689,6 +2829,7 @@ static void paint(HDC wdc, int w, int h) {
     else if (g_page == Page::Friends) draw_friends(lh);
     else if (g_page == Page::Logs && playable(cur())) draw_logs(lh);
     else if (g_page == Page::News) draw_news(lh);
+    else if (g_page == Page::Bug && playable(cur())) draw_bug(lh);
     else draw_chapter(lh);
 
     // toast: fades and slides in, fades out
@@ -2713,11 +2854,8 @@ static void paint(HDC wdc, int w, int h) {
             if (g_latest_zip.empty() && g_latest_exe.empty()) { ShellExecuteW(nullptr, L"open", RELEASES_PAGE, nullptr, nullptr, SW_SHOWNORMAL); return; }
             start_self_update();
         });
-    else
-        button(MX + MW - 130, lh - 34, 130, 28, tr(L"What's new"), Btn::Ghost, [] {
-            if (g_page != Page::News) g_news_back = g_page;
-            g_page = Page::News; g_focus = {}; g_capture = -1;
-        });
+    else if (g_page == Page::Chapter)
+        button(MX + MW - 130, lh - 34, 130, 28, tr(L"What's new"), Btn::Ghost, [] { open_news(); });
 
     draw_crash_consent(w, h - tb);
     draw_settings_offer(w, h - tb);
@@ -3069,10 +3207,15 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (g_focus.value && wp == 'V' && (GetKeyState(VK_CONTROL) & 0x8000)) {
             std::wstring t = clipboard_text();
             if (g_focus.code) t = extract_code(t);
-            for (wchar_t ch : t) if (g_focus.value->size() < g_focus.max && ch >= 32) *g_focus.value += g_focus.code ? (wchar_t)towupper(ch) : ch;
+            bool multi = g_focus.value == &g_bug_text;
+            for (wchar_t ch : t) if (g_focus.value->size() < g_focus.max && (ch >= 32 || (multi && ch == L'\n'))) *g_focus.value += g_focus.code ? (wchar_t)towupper(ch) : ch;
             if (launch_field(g_focus.value)) for (auto& c : g_ch) if (&c.launch_opts == g_focus.value) ini_set(sec_name(c).c_str(), L"LaunchOptions", c.launch_opts);
             InvalidateRect(h, nullptr, FALSE);
             return 0;
+        }
+        if (g_focus.value == &g_bug_text && wp == VK_RETURN) {
+            if (g_bug_text.size() < BUG_TEXT_MAX) g_bug_text += L'\n';
+            g_caret_on = true; InvalidateRect(h, nullptr, FALSE); return 0;
         }
         if (g_focus.value && wp == VK_RETURN) {
             if (g_focus.value == &g_prof.join_code) do_play();
@@ -3089,6 +3232,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                 if (g_focus.code) { if (iswalnum(ch) && ch < 128) v += (wchar_t)towupper(ch); }
                 else if (g_focus.value == &g_new_addr) { if (ch > 32 && ch < 127) v += ch; }   // server address: URL / IP
                 else if (launch_field(g_focus.value)) { if (ch < 0xD800) v += ch; }   // start options: anything typable
+                else if (g_focus.value == &g_bug_text || g_focus.value == &g_bug_contact) v += ch;   // bug report: free text
                 else if (g_focus.value == &g_friend_edit) { if ((iswalnum(ch) && ch < 128) || ch == L'_' || ch == L'-' || ch == L'#') v += ch; }
                 else if ((iswalnum(ch) && ch < 128) || ch == L'_' || ch == L'-' || ch == L' ') v += ch;
             }
@@ -3194,6 +3338,24 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_APP_FRIENDS: {
         FriendsResult* r = (FriendsResult*)lp;
         if (r) { on_friends_result(r); delete r; }
+        InvalidateRect(h, nullptr, FALSE);
+        return 0;
+    }
+    case WM_APP_BUGSENT: {
+        std::string* e = (std::string*)lp;
+        std::string err = e ? *e : "";
+        delete e;
+        g_bug_sending = false;
+        if (wp) {
+            g_bug_last = GetTickCount64();
+            g_bug_text.clear();
+            if (g_page == Page::Bug) leave_bug();
+            toast(tr(L"Bug report sent - thanks! We'll look at it."));
+        } else if (err.find("429") != std::string::npos) {
+            toast(tr(L"Too many reports from your connection - try again in an hour."));
+        } else {
+            toast(tr(L"Sending failed - check your internet, or use Report zip and send it in Discord."));
+        }
         InvalidateRect(h, nullptr, FALSE);
         return 0;
     }
@@ -3427,6 +3589,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
     RECT r = { 0, 0, S(BASE_W), S(BASE_H) };
     adjust_window_rect(r, style);
     if (ww <= 0 || wh <= 0) { ww = (int)((r.right - r.left) / g_dpi); wh = (int)((r.bottom - r.top) / g_dpi); }   // first start: 1180x780 inside
+    // 1.8.3: once, a window saved smaller than the default grows to it (the chapter page got a third button);
+    // made smaller again afterwards, it stays that way
+    if (ini_get(L"Launcher", L"WinGrow", L"0") != L"1") {
+        ini_set(L"Launcher", L"WinGrow", L"1");
+        ww = std::max(ww, (int)((r.right - r.left) / g_dpi)); wh = std::max(wh, (int)((r.bottom - r.top) / g_dpi));
+    }
     ww = std::min((int)(ww * g_dpi), (int)(work.right - work.left)); wh = std::min((int)(wh * g_dpi), (int)(work.bottom - work.top));
     g_wnd = CreateWindowExW(0, wc.lpszClassName, L"Poppy Playtime Co-op", style, CW_USEDEFAULT, CW_USEDEFAULT,
                             ww, wh, nullptr, nullptr, inst, nullptr);
@@ -3445,6 +3613,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
         if (pg == L"news") g_page = Page::News;
         else if (pg == L"friends") { g_page = Page::Friends; friends_refresh(); g_friends_on = 1; friends_net_sync(true); }
         else if (pg == L"servers") g_page = Page::Servers;
+        else if (pg == L"bug" || pg == L"logs") {
+            g_sel = std::max(0, std::min((int)g_ch.size() - 1, _wtoi(env(L"POPPYCOOP_LAUNCHER_CH").c_str()) - 1));
+            open_logs();
+            if (pg == L"bug") { g_bug_log = g_logs.empty() ? LogEntry() : g_logs[0]; g_bug_ch = g_sel; g_page = Page::Bug; g_focus = { &g_bug_text, BUG_TEXT_MAX, false }; }
+        }
         else if (pg == L"settings") { g_sel = std::max(0, std::min((int)g_ch.size() - 1, _wtoi(env(L"POPPYCOOP_LAUNCHER_CH").c_str()) - 1)); g_page = Page::Settings; }
     }
     ShowWindow(g_wnd, show);

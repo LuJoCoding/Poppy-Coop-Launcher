@@ -252,8 +252,9 @@ static void chapters_init() {
         L"Beta: you see each other with GrabPack hands, with minimap, teleport, ping and chat. Doors, levers, hand scanners, power, story progress, items and checkpoints are shared. Some puzzles aren't yet.",
         L"", L"", L"", L"Poppy Playtime Chapter 3", L"2555190", L"GameDir3", false, false });
     g_ch.push_back({ 4, L"Safe Haven", nullptr, EXP_BLURB, L"", L"", L"", L"Poppy Playtime Chapter 4", L"3008670", L"GameDir4", false, true });
-    g_ch.push_back({ 5, L"Broken Things", L"BETA",
-        L"Beta: you see each other, and levers, valves, hand scanners, doors, picked-up items and story progress are shared. Some puzzles and chases aren't yet.", L"", L"", L"", L"Poppy Playtime Chapter 5", L"", L"GameDir5", false, true });
+    // 1.8.3: Chapter 5 is still in testing: badge TEST (playable without the "Experimental chapters" switch)
+    g_ch.push_back({ 5, L"Broken Things", L"TEST",
+        L"Test: you see each other, and levers, valves, hand scanners, doors, picked-up items and story progress are shared. Some puzzles and chases aren't yet.", L"", L"", L"", L"Poppy Playtime Chapter 5", L"", L"GameDir5", false, true });
 }
 
 static bool playable(const Chapter& c) { return c.badge != nullptr || (c.experimental && g_experimental); }

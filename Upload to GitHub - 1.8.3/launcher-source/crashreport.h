@@ -222,3 +222,31 @@ static bool send_crash_report(const Chapter& ch, const CrashInfo& ci, const std:
     if (!xml.empty()) files.push_back({ "crash", xml });
     return post_report(fields, files, err);
 }
+
+// 1.8.3: bug report from the Logs page ("Report a bug"): the player's description, the chosen session's log and,
+// if that session crashed, its crash context. Same worker endpoint as crash reports, with kind=bug (a worker that
+// doesn't know kind posts it as a crash - the "BUG REPORT" first line of os still tells them apart).
+static const size_t BUG_TEXT_MAX = 1200;      // description (Discord message limit 2000 incl. header)
+static const size_t BUG_CONTACT_MAX = 40;     // Discord name, optional
+static bool send_bug_report(int chapter, const std::wstring& log_path, const std::wstring& crash_dir, std::string version,
+                            const std::wstring& text, const std::wstring& contact, const std::wstring& os, std::string& err) {
+    std::string log, xml;
+    if (!log_path.empty() && read_file(log_path, log)) {
+        if (log.size() > REPORT_LOG_TAIL) log = "[... start cut ...]\n" + log.substr(log.size() - REPORT_LOG_TAIL);
+        log = hide_user_names(log);
+    }
+    if (!crash_dir.empty() && read_file(crash_dir + L"CrashContext.runtime-xml", xml)) xml = hide_user_names(xml);
+    size_t dot = 0;                                   // the worker only takes "1.2.3"
+    for (char c : version) if (c == '.') dot++; else if (!isdigit((unsigned char)c)) { dot = 99; break; }
+    if (dot != 2) version = utf8(MOD_VERSION);
+    std::string desc = hide_user_names(utf8(text.substr(0, BUG_TEXT_MAX)));
+    std::string who = utf8(contact.substr(0, BUG_CONTACT_MAX));
+    std::vector<std::pair<std::string, std::string>> fields = {
+        { "kind", "bug" }, { "version", version }, { "chapter", std::to_string(chapter) },
+        { "os", "BUG REPORT" + (who.empty() ? std::string() : " from " + who) + "\n" + hide_user_names(utf8(os)) },
+        { "contact", who }, { "summary", desc } };
+    std::vector<std::pair<std::string, std::string>> files;
+    if (!log.empty()) files.push_back({ "log", log });
+    if (!xml.empty()) files.push_back({ "crash", xml });
+    return post_report(fields, files, err);
+}
