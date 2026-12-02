@@ -562,6 +562,7 @@ local function param_count(obj, fnname)
 end
 
 -- call a UFunction by name on obj with encoded args. Returns "ok", "later" (target not loaded) or "skip".
+BadCall = BadCall or {}          -- (global: "<fn>/<n>" calls that aborted; pending = the one running now)
 call_with = function(obj, fnname, argstr)
     local args, n = decode_args(argstr)
     if not args then
@@ -588,9 +589,21 @@ call_with = function(obj, fnname, argstr)
             args[i] = {}
         end
     end
+    -- 1.8.5: a wrong parameter count is a UE4SS error that escapes pcall and aborts the whole callback (seen in a
+    -- player log: "expected 3 parameters, received 2" in replay_level) - every such error also leaks the C stack.
+    -- The call is marked before it runs; if it never comes back, the next call_with blacklists it for good.
+    local ckey = fnname .. "/" .. n
+    if BadCall.pending then
+        BadCall[BadCall.pending] = true
+        trace("  %s aborted the last time - never called again", BadCall.pending)
+        BadCall.pending = nil
+    end
+    if BadCall[ckey] then return "skip" end
+    BadCall.pending = ckey
     replaying = replaying + 1
     local ok, err = pcall(function() obj[fnname](obj, table.unpack(args, 1, n)) end)
     replaying = replaying - 1
+    BadCall.pending = nil
     if ok and fill then
         for i = 1, n do if fill[i] then pcall(patch_struct_entry, obj, fill[i]) end end
     end
@@ -1585,7 +1598,11 @@ function HQ.register(cname, fname)
         P.InHook = (P.InHook or 0) + 1
         local ok2, err2 = pcall(on_local_call, cname, fname, ctx, ...)
         P.InHook = P.InHook - 1
-        if not ok2 then error(err2, 0) end
+        -- 1.8.5: never re-raise inside a game call - it becomes a C++ exception through ProcessEvent (crash)
+        if not ok2 then
+            HQ.errs = (HQ.errs or 0) + 1
+            if HQ.errs <= 20 then log("hook error %s:%s: %s", tostring(cname), tostring(fname), tostring(err2)) end
+        end
     end)
     if ok then
         hook_count = hook_count + 1

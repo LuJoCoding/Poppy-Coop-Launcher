@@ -1278,7 +1278,10 @@ do
         end)
         if not ok then log("pause hook: %s", tostring(err)) end
     end
-    if LoopAsync and ExecuteInGameThread then
+    -- 1.8.5: Chapter 1 only - LoopAsync -> ExecuteInGameThread every 300 ms is unsafe in UE4SS 3.0.1 (C++
+    -- exception "Ref was not function" / a corrupted Lua state in Chapter 2 crash reports); Chapter 2 has the
+    -- SetGamePaused hook above
+    if LoopAsync and ExecuteInGameThread and P.CHAPTER == 1 then
         local gs
         LoopAsync(300, function()
             if not Game.pawn then return false end     -- menus / loading: nothing to watch
@@ -1858,6 +1861,15 @@ end
 -- A cached engine object must never be touched after that (IsValid on a freed object crashes UE4SS),
 -- so before each use the part's actor is looked up fresh by its path and compared by address.
 local function addr(o) local ok, a = pcall(function() return o:GetAddress() end); return ok and a or nil end
+-- 1.8.5: whenever areas load / unload, every cached part / component is stale at once (a reloaded actor can sit at
+-- the same address, its old component wrapper freed - Chapter 2 crash reports at Wack-A-Huggy / the train / respawn)
+do
+    local prev_ac = P.assets_changed
+    P.assets_changed = function()
+        if prev_ac then pcall(prev_ac) end
+        P.LevelGen = (P.LevelGen or 0) + 1
+    end
+end
 local function alive(e)
     if (e.lgen or 0) ~= (P.LevelGen or 0) then return false end     -- cached before an area loaded / unloaded
     local t = now()

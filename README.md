@@ -9,8 +9,8 @@ It's free to play, with no account needed. You just need the launcher.
 
 ## Download
 
-Download the latest **[`PoppyCoop_Launcher_1.8.4.zip`](Upload%20to%20GitHub%20-%201.8.4/PoppyCoop_Launcher_1.8.4.zip)**
-(folder `Upload to GitHub - 1.8.4`, or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
+Download the latest **[`PoppyCoop_Launcher_1.8.5.zip`](Upload%20to%20GitHub%20-%201.8.5/PoppyCoop_Launcher_1.8.5.zip)**
+(folder `Upload to GitHub - 1.8.5`, or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
 
 Windows may show "Windows protected your PC" because the launcher isn't signed:
 click **More info → Run anyway**. The same exe also runs on Linux / Steam Deck through Proton.
@@ -114,6 +114,9 @@ puzzle steps, inventory, item pickups, moving parts with sane values). Anything 
 - Rule of thumb: no engine errors in normal play. Each error leaks memory in UE4SS 3.0.1 and eventually crashes the game.
 
 ## Changelog
+
+### 1.8.5
+- **Chapter 2: fixed crashes** - when dying and respawning, around Wack-A-Huggy and the train while areas load for your friend, and in the pause check.
 
 ### 1.8.4
 - **Chapter 3: much more is shared** - tested area by area with two games:
