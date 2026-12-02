@@ -803,13 +803,77 @@ struct EnvScope {
     EnvScope& operator=(const EnvScope&) = delete;
 };
 
+// 1.8.4: Proton - one set of game settings. Steam starts the chapters in the game's own Wine prefix
+// (compatdata/<appid>), the launcher starts them in ITS prefix: two GameUserSettings.ini, so a setting changed
+// in one never showed in the other (bug report 2026-12-01). Before a start and after the game closed the newer
+// of the two is copied over the older one (the replaced file is kept as GameUserSettings.ini.poppycoop_bak).
+// Only the settings - save games stay where they are.
+static void sync_game_settings(const Chapter& c) {
+    std::wstring own_pfx = unix_to_z(env(L"STEAM_COMPAT_DATA_PATH"));
+    if (own_pfx.empty() || c.proj.empty()) return;
+    wchar_t la[MAX_PATH];
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, la))) return;
+    std::vector<std::wstring> roots;
+    add_unique(roots, unix_to_z(env(L"STEAM_COMPAT_CLIENT_INSTALL_PATH")) + L"\\steamapps");
+    {
+        std::wstring libs = env(L"STEAM_COMPAT_LIBRARY_PATHS");   // "/a/steamapps:/b/steamapps"
+        size_t p = 0;
+        while (p <= libs.size()) {
+            size_t e = libs.find(L':', p);
+            std::wstring one = libs.substr(p, e == std::wstring::npos ? std::wstring::npos : e - p);
+            if (!one.empty()) add_unique(roots, unix_to_z(one));
+            if (e == std::wstring::npos) break;
+            p = e + 1;
+        }
+    }
+    static const wchar_t* SUBS[] = { L"Windows", L"WindowsNoEditor" };
+    for (const wchar_t* sub : SUBS) {
+        std::wstring rel = L"\\" + c.proj + L"\\Saved\\Config\\" + sub + L"\\GameUserSettings.ini";
+        std::wstring own = std::wstring(la) + rel;
+        // newest copy in the other prefixes (steamapps\compatdata\<id>\pfx\drive_c\users\steamuser\AppData\Local)
+        std::wstring best; ULONGLONG best_t = 0;
+        for (auto& r : roots) {
+            WIN32_FIND_DATAW fd;
+            HANDLE h = FindFirstFileW((r + L"\\compatdata\\*").c_str(), &fd);
+            if (h == INVALID_HANDLE_VALUE) continue;
+            do {
+                std::wstring n = fd.cFileName;
+                if (n == L"." || n == L".." || !(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+                std::wstring pfx = r + L"\\compatdata\\" + n;
+                if (lower(strip_slash(pfx)) == lower(strip_slash(own_pfx))) continue;
+                std::wstring f = pfx + L"\\pfx\\drive_c\\users\\steamuser\\AppData\\Local" + rel;
+                WIN32_FILE_ATTRIBUTE_DATA d;
+                if (!GetFileAttributesExW(f.c_str(), GetFileExInfoStandard, &d)) continue;
+                ULONGLONG t = ((ULONGLONG)d.ftLastWriteTime.dwHighDateTime << 32) | d.ftLastWriteTime.dwLowDateTime;
+                if (t > best_t) { best_t = t; best = f; }
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+        if (best.empty()) continue;
+        WIN32_FILE_ATTRIBUTE_DATA d;
+        ULONGLONG own_t = 0;
+        if (GetFileAttributesExW(own.c_str(), GetFileExInfoStandard, &d))
+            own_t = ((ULONGLONG)d.ftLastWriteTime.dwHighDateTime << 32) | d.ftLastWriteTime.dwLowDateTime;
+        const ULONGLONG SLACK = 2ULL * 10000000ULL;               // 2 s (FILETIME units)
+        if (best_t > own_t + SLACK) {                              // changed through Steam -> the launcher's prefix
+            std::wstring dir = own.substr(0, own.find_last_of(L'\\'));
+            SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+            if (own_t) CopyFileW(own.c_str(), (own + L".poppycoop_bak").c_str(), FALSE);
+            CopyFileW(best.c_str(), own.c_str(), FALSE);
+        } else if (own_t > best_t + SLACK) {                       // changed in a co-op game -> Steam's prefix
+            CopyFileW(best.c_str(), (best + L".poppycoop_bak").c_str(), FALSE);
+            CopyFileW(own.c_str(), best.c_str(), FALSE);
+        }
+    }
+}
+
 // Split screen ("Several games at once" + a layout): the games start windowed (-windowed); the launcher then
 // places each window in its part of the screen and keeps it there (splitscreen.h). g_game_pid: window -> process.
 static bool g_split_on = false;
 static DWORD g_game_pid[8] = {};
 static std::wstring split_args() { return g_split_on ? L" -windowed" : L""; }
 static bool launch_game(const Chapter& c, int window = 0, const std::wstring& name = L"", const std::wstring& color = L"", const std::wstring& room = L"") {
-    if (window == 0) keep_previous_log(c);        // (more windows of one game share the log: only the first)
+    if (window == 0) { keep_previous_log(c); sync_game_settings(c); }   // (more windows of one game share these: only the first)
     write_launch_mark(c);
     if (window > 0 || by_folder(c) || !*c.appid) {
         std::wstring exe = c.dir + L"\\" + c.exe;

@@ -3259,7 +3259,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                     if (pv != g_pids[i]) { g_pids[i] = pv; changed = true; }
                 }
                 if (r != g_running[i]) {
-                    if (!r) { g_crash_check_at = GetTickCount64() + 10000; archive_logs(g_ch[i]); }   // the crash reporter writes its folder after the exit
+                    if (!r) { g_crash_check_at = GetTickCount64() + 10000; archive_logs(g_ch[i]); sync_game_settings(g_ch[i]); }   // the crash reporter writes its folder after the exit; settings back to Steam's prefix
                     g_running[i] = r; changed = true;
                 }
             }
@@ -3419,6 +3419,8 @@ static void test_tick(HWND h) {
             SendMessageW(h, WM_LBUTTONUP, 0, lp);
         } else if (sscanf(line.c_str(), "key %d", &x) == 1) {
             SendMessageW(h, WM_KEYDOWN, (WPARAM)x, 0);
+        } else if (sscanf(line.c_str(), "settings %d", &x) == 1) {      // sync_game_settings of chapter x
+            for (auto& c : g_ch) if (c.num == x) sync_game_settings(c);
         } else if (line.rfind("close", 0) == 0) {
             PostMessageW(h, WM_CLOSE, 0, 0);
         } else if (line.rfind("type ", 0) == 0) {

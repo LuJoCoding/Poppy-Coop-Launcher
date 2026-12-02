@@ -180,6 +180,9 @@ local function merge(key, val)
         if not s then return false end
         local os_, oi = cp_val(old)
         if os_ and (s < os_ or (s == os_ and i <= oi)) then return false end
+    elseif k == "W" or k == "B" then
+        local n, o2 = tonumber(tostring(val):match("^(%d+)")), tonumber(tostring(old or ""):match("^(%d+)"))
+        if not n or (o2 and n <= o2) then return false end
     elseif k == "E" then
         if gen_rank(val) < 0 then return false end
         if old ~= nil and gen_rank(val) <= gen_rank(old) then return false end
@@ -248,14 +251,24 @@ local function what(id)
     end
     return "switch"
 end
+-- 1.8.4: a door by its CLASS as well (actors named StaticMeshActor_* are doors too: Office frame doors, School
+-- Door_G, HSH Door_HSH_01, Playhouse Door_F) - by name only they were counted like buttons, not open/closed
+-- (one table: this file's main chunk is at Lua's 200-locals limit)
+local DoorCls = { ids = {} }
+function DoorCls.is(cls)
+    local c = (cls or ""):lower()
+    for _, w in ipairs({ "cabinet", "counter", "fridge", "drawer", "filing" }) do if c:find(w, 1, true) then return false end end
+    return c:find("door", 1, true) ~= nil
+end
+function DoorCls.what(id) if DoorCls.ids[id] then return "door" end return what(id) end
 local function popup_for(from, kind, val, id)
     if not opt("activity_popups", false) then return end    -- 1.8.2: launcher "Friend activity messages" off
     if kind == "U" then
-        local w = what(id)
+        local w = DoorCls.what(id)
         if not w then return end
         if w == "door" then popup_from(from, ((tonumber(val) or 1) % 2 == 1 and "opened" or "closed") .. " a door")
         else popup_from(from, "used a " .. w) end
-    elseif kind == "K" then local w = what(id); if w then popup_from(from, "unlocked a " .. w) end
+    elseif kind == "K" then local w = DoorCls.what(id); if w then popup_from(from, "unlocked a " .. w) end
     elseif kind == "L" then popup_from(from, "pulled a lever")
     elseif kind == "P" then popup_from(from, "powered a hand scanner")
     elseif kind == "Q" then popup_from(from, "used a hand scanner")
@@ -295,6 +308,15 @@ local function comp_open(name)
         return dist(p, o.p0) > MOVE_MIN                 --  reads closed until it moves - documented risk)
     end
 end
+-- 1.8.4: native open for every door that moves through a SimulatedTransform component:
+-- USimulatedTransformComponent::StartMovement(EMovementDirection, bool bForceMovement) - 2 params (PDB);
+-- tested 2026-12-01 on the Intro pull door: direction 0 = open (moved up 200), 1 = closed again
+function DoorCls.sim_start(name)                  -- (in DoorCls: the main chunk is at the 200-locals limit)
+    return function(a)
+        local c = a[name]
+        if valid(c) then c:StartMovement(0, true) end
+    end
+end
 local function bp_event(ev)
     return function(a)
         local fn = a[ev]
@@ -310,10 +332,13 @@ local MOVERS = {
       read = function(o, a) return tonumber(a.State) == 1 end,
       open = function(a) a:OpenDoor() end,
       fallback = function(a) a:SetObjectState(1) end },
-    { cls = "Blockout_SimSlideDoor_BP_C", maps = { M_HSH }, read = comp_open("SimulatedTransform"), open = bp_event("OpenDoor") },
-    { cls = "BP_Door_HSH_Final_C", maps = { M_HSH }, read = comp_open("Simulator"), open = bp_event("Open Door") },
-    { cls = "BP_SlideDoor_01_C", maps = { M_BRI }, read = comp_open("SimulatedTransform"), open = bp_event("OpenDoor") },
-    { cls = "Blockout_TriggerablePullDoor_BP_C", maps = { M_INTRO }, read = comp_open("SimulatedTransform"), open = bp_event("OpenLockedDoor") },
+    -- 1.8.4: opened through the component's native StartMovement (sim_start) - on by default
+    { cls = "Blockout_SimSlideDoor_BP_C", maps = { M_HSH }, verified = true, read = comp_open("SimulatedTransform"), open = DoorCls.sim_start("SimulatedTransform") },
+    { cls = "BP_Door_HSH_Final_C", maps = { M_HSH }, verified = true, read = comp_open("Simulator"), open = DoorCls.sim_start("Simulator") },
+    { cls = "BP_SlideDoor_01_C", maps = { M_BRI }, verified = true, read = comp_open("SimulatedTransform"), open = DoorCls.sim_start("SimulatedTransform") },
+    -- Intro: the door behind the battery hand scanner. OpenLockedDoor() VERIFIED 2026-12-01 (0 params, moved 200 up)
+    { cls = "Blockout_TriggerablePullDoor_BP_C", maps = { M_INTRO }, verified = true, read = comp_open("SimulatedTransform"),
+      open = function(a) a:OpenLockedDoor() end, fallback = DoorCls.sim_start("SimulatedTransform") },
     -- timeline float 0 closed .. 1 open (track name is the asset's, same in every game)
     { cls = "BP_SimpleDoor_C", maps = { M_BRI, M_OFF },
       read = function(o, a) local v = tonumber(a["Timeline_NewTrack_0_6103C6DF47198AB292F410889D78A76F"]); if v then return v > 0.5 end end,
@@ -376,6 +401,9 @@ local KINDS = {
     { cls = "ReceiverBase", k = "recv", allow = { BP_ReceiverNew_C = true } },
     { cls = "Item", k = "item" },                      -- world pickups (BP_InventoryItem_C, BP_VHS_Tape_C...)
     { cls = "CheckpointTrigger", k = "cp" },
+    -- 1.8.4: batteries lying somewhere (where they came to rest: Y) and green receivers powered by the green hand (W)
+    { cls = "BP_PickUpBattery_C", k = "batt" },
+    { cls = "BP_GreenReceiverBasic_C", k = "green" },
 }
 for _, r in ipairs(MOVERS) do KINDS[#KINDS + 1] = { cls = r.cls, k = "mov", maps = set_of(r.maps), rec = r } end
 for _, r in ipairs(RIDES) do KINDS[#KINDS + 1] = { cls = r.cls, k = "ride", maps = set_of(r.maps), rec = r } end
@@ -388,8 +416,11 @@ local FIELDS = {
     Q = { k = "scan", f = "sc", want = true },
     R = { k = "recv", f = "hp", want = true },
     M = { k = "mov", f = "op", want = true },
+    Y = { k = "batt", f = "pos" },          -- "Y x,y,z <id>": where that battery came to rest
+    W = { k = "green", f = "act" },         -- "W n,secs <id>": the n-th time it got green power, for secs
 }
-local KEYS_OF = { sim = { "U", "K" }, lever = { "L" }, scan = { "P", "Q" }, recv = { "R" }, mov = { "M" }, ride = {} }
+local KEYS_OF = { sim = { "U", "K" }, lever = { "L" }, scan = { "P", "Q" }, recv = { "R" }, mov = { "M" }, ride = {},
+    batt = { "Y" }, green = { "W" } }
 local function scan_handler() local d = LSD[Game.map]; return d and d.scan end
 -- (also what is SENT: a kind the friends don't apply by default isn't sent either - REVIEW2 M1 / LOW)
 local function field_on(kind)
@@ -462,6 +493,15 @@ local function read_state(o)
         local pw, sc = a.bIsPowered, a.bScanCompletedOnce
         return { pw = pw == true, sc = sc == true }
     elseif o.k == "recv" then return { hp = a.HasPower == true }
+    elseif o.k == "batt" then
+        local l = a:K2_GetActorLocation()               -- AActor::K2_GetActorLocation() (no params)
+        if not l then return nil end
+        return { pos = { X = l.X, Y = l.Y, Z = l.Z }, held = a:IsAttachedToHand() == true }   -- AHandInteractable::IsAttachedToHand()
+    elseif o.k == "green" then
+        local c = a.GreenPowerReceiver                  -- its UGreenPowerReceiverComponent
+        if not valid(c) then return nil end
+        local tm = tonumber(c:GetPoweredTime()) or -1   -- UGreenPowerReceiverComponent::GetPoweredTime() (no params; -1 = off)
+        return { act = tm > 0, t = tm }
     elseif o.k == "mov" then
         local op = o.rec.read(o, a)
         if op == nil then return nil end
@@ -520,6 +560,53 @@ local function apply_obj(o, kind, first)
         end
         return
     end
+    if kind == "L" then
+        -- 1.8.4: levers both ways ("L 1" up, "L 0" down - the Dome's cable car levers start up and are pulled
+        -- DOWN). BP_Lever_C::FlipUp() flips it (tested 2026-12-02: Up? true -> false), so: one flip when ours
+        -- differs, once per value (no flapping)
+        local want = v == "1"
+        if o.seen.up == want or o.l_done == v then return end
+        local a = fresh(o)
+        if not a then return end
+        if (a["Up?"] == true) == want then o.seen.up = want; return end   -- (read fresh: seen can be 1 s old)
+        o.l_done = v
+        o.l_quiet = now() + 4                 -- (our own read of this flip is no news: no echo)
+        a:FlipUp()
+        stats.applied = stats.applied + 1
+        log("ch3: friend's lever %s -> %s (%s)", o.id, want and "up" or "down", first and "first sight" or "live")
+        return
+    end
+    if kind == "Y" then
+        -- our copy of that battery to where the friend's came to rest (not while we carry it, not if it is there)
+        local x, y, z = tostring(v):match("^(%-?[%d.]+),(%-?[%d.]+),(%-?[%d.]+)$")
+        if not x or o.seen.held or now() - (o.y_sent_at or -100) < 3 then return end   -- (both at once: ours stays)
+        local to = { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) }
+        if o.seen.pos and dist(o.seen.pos, to) < 150 then return end
+        local a = fresh(o)
+        if not a then return end
+        a:K2_SetActorLocation(to, false, {}, true)            -- AActor::K2_SetActorLocation(loc, sweep, hit, teleport)
+        o.seen.pos, o.home = to, to
+        stats.applied = stats.applied + 1
+        log("ch3: friend's battery %s moved here (%s)", o.id, first and "first sight" or "live")
+        return
+    end
+    if kind == "W" then
+        -- green power: the friend powered it once more than we did -> power ours (BeginPower(secs), PDB 1 param)
+        local n, secs = tostring(v):match("^(%d+),(%d+)$")
+        n, secs = tonumber(n), tonumber(secs)
+        if not n or n <= (o.wn or 0) then return end
+        o.wn = n
+        if o.seen.act or first or W_NOT_LIVE then return end   -- (timed: an old one is never replayed - load / catch-up)
+        local a = fresh(o)
+        local c = a and a.GreenPowerReceiver
+        if not valid(c) then return end
+        o.w_quiet = now() + 5                 -- (our own read of this power-up is no news: no echo)
+        c:BeginPower(math.max(3, math.min(secs or 10, 120)))
+        stats.applied = stats.applied + 1
+        log("ch3: friend's green power applied to %s (%s s)", o.id, tostring(secs))
+        return
+    end
+    if kind == "K" and first and v == "1" then o.k_check = now() + 5 end   -- (a level script may lock it after the load)
     if v ~= "1" then return end               -- (M "0" = closed again: recorded, never applied - open-only)
     if kind == "M" and (not mover_on(o) or not o.rec.open) then return end
     if o.seen[F.f] == F.want or o.done[kind] then return end
@@ -544,7 +631,10 @@ local function apply_obj(o, kind, first)
     local a = fresh(o)
     if not a then return end
     if P.crumb then P.crumb("ch3: apply " .. kind .. " " .. o.id) end
-    if kind == "K" then a:Unlock(false)                     -- AHandInteractable::Unlock(bool bPlayAudio)
+    if kind == "K" then
+        a:Unlock(false)                                     -- AHandInteractable::Unlock(bool bPlayAudio)
+        -- 1.8.4: a level script can lock it again right after (School Door_F_Red on area load): check later
+        o.k_check, o.k_tries = now() + 5, (o.k_tries or 0) + 1
     elseif kind == "L" then a:FlipUp()                      -- BP_Lever_C::FlipUp() (no params)
     elseif kind == "P" then a:SetIsPowered(true)            -- AGenericHandScanner::SetIsPowered(bool bInIsPowered)
     elseif kind == "Q" then
@@ -572,6 +662,7 @@ local function activate(o, t, retry)
     Acts = Acts + 1
     o.tries, o.next_try = o.tries + 1, t + retry
     if P.crumb then P.crumb("ch3: activate " .. o.id) end
+    if o.tries == 1 then log("ch3: friend's U -> AttemptActivate %s", o.id) end   -- 1.8.4: applies are visible in the log
     o.a:AttemptActivate(true)                 -- ASimulatedHandInteractable::AttemptActivate(bool bForce)
     stats.applied = stats.applied + 1
 end
@@ -629,6 +720,32 @@ local function detect(o, cur)
         end
         return
     end
+    if o.k == "batt" then
+        o.home = o.home or s.pos
+        if not field_on("Y") then return end
+        -- came to rest somewhere new (not in a hand, not moving any more): tell the friends
+        if not cur.held and s.pos and dist(cur.pos, s.pos) < 5 then
+            local x, y, z = tostring(Ledger["Y " .. o.id] or ""):match("^(%-?[%d.]+),(%-?[%d.]+),(%-?[%d.]+)$")
+            local ref = x and { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) } or o.home
+            if ref and dist(cur.pos, ref) > 150 then
+                send("Y " .. o.id, ("%.0f,%.0f,%.0f"):format(cur.pos.X, cur.pos.Y, cur.pos.Z))
+                o.y_sent_at = now()
+                o.home = cur.pos
+                log("ch3: battery %s put down here", o.id)
+            end
+        end
+        return
+    end
+    if o.k == "green" then
+        if not field_on("W") then return end
+        if cur.act and not s.act and now() >= (o.w_quiet or 0) then
+            local ln = tonumber(tostring(Ledger["W " .. o.id] or ""):match("^(%d+)")) or 0
+            o.wn = math.max(o.wn or 0, ln) + 1
+            send("W " .. o.id, ("%d,%d"):format(o.wn, math.floor(cur.t + 0.5)))
+            log("ch3: green receiver %s powered here (%.0f s)", o.id, cur.t)
+        end
+        return
+    end
     if o.k == "ride" then
         -- (REVIEW3 L1) the first move after it streamed in is no start: a ride placed / snapped into position on
         -- stream-in "moved" between its first two reads
@@ -642,6 +759,17 @@ local function detect(o, cur)
             log("ch3: ride %s started here", o.id)
         end
         o.moving = moving
+        return
+    end
+    if o.k == "lever" then
+        o.reads = (o.reads or 0) + 1
+        if cur.up ~= s.up then
+            local v = cur.up and "1" or "0"
+            -- (a change in the first reads after it streamed in is the game restoring it, not a player)
+            if field_on("L") and now() >= (o.l_quiet or 0) and o.reads > 3 and Ledger["L " .. o.id] ~= v then
+                send("L " .. o.id, v); o.l_done = v
+            elseif now() >= (o.l_quiet or 0) then o.l_done = nil end
+        end
         return
     end
     for _, kind in ipairs(KEYS_OF[o.k] or {}) do
@@ -738,6 +866,7 @@ local function scan_step()
                     local short, cls
                     id, short, cls = obj_id(a)
                     if id and NO_SYNC[id] then id = false end
+                    if id and DoorCls.is(cls) then DoorCls.ids[id] = true end
                     if id and kind.allow and not kind.allow[cls] then
                         if cls and not Excluded[cls] then
                             Excluded[cls] = true
@@ -754,7 +883,7 @@ local function scan_step()
                 local o = Objs[id]
                 if not o or o.addr ~= addr or o.cls ~= kind.cls then
                     o = { a = a, k = kind.k, cls = kind.cls, rec = kind.rec, id = id, name = id:match(":(.+)$"), path = PathOf[id], addr = addr, done = {} }
-                    if kind.k == "sim" then o.toggle = what(id) == "door" end
+                    if kind.k == "sim" then o.toggle = DoorCls.what(id) == "door" end
                     Objs[id] = o
                     if Slice.list and KEYS_OF[kind.k] then Slice.list[#Slice.list + 1] = id end   -- read in this pass
                     if kind.k == "item" then item_seen(o) end
@@ -1093,6 +1222,73 @@ local function read_guards(a, d)
     LS.lock = (l and l ~= "unknown") and l or false   -- (an unreadable lock flag: only the doors' own signal counts)
     if LS.lock and LS.lock ~= wl then log("ch3: level script %s: lock flag %s set", d.cls, LS.lock) end
 end
+-- 1.8.4: level-script puzzle events (B). The level script's handlers for "power input powered", "battery in a
+-- receiver", "green receiver on", "hand scanner pressed" are hooked; when one runs here it is sent ("B n,arity
+-- <map>:<handler>") and the friends call the same handler on their level script - their game then does the
+-- puzzle's result itself (tested 2026-12-02: Intro "On Powered" handler called with no params -> all 4
+-- turnstiles on). Only handlers that got 0 params here are called (a wrong param count aborts the callback).
+LS.B = { hooked = {}, arity = {}, applying = false, done = {}, pend = {}, world = nil }
+LS.B_WANT = { "On Powered__", "OnReceive__", "GreenReceiverActivated__", "Hand Scanner Pressed", "OnButtonPressed_Event",
+    "On Power Finished__" }   -- (not levers / buttons: FlipUp / AttemptActivate on the friend run their handlers already)
+function LS.b_wanted(fn)
+    if Game.map == M_FIN then return false end                          -- (the boss fight runs per player)
+    if Game.map == M_OFF and fn:find("OnReceive__", 1, true) then return false end   -- (Office: batteries go in and out)
+    for _, w in ipairs(LS.B_WANT) do if fn:find(w, 1, true) then return true end end
+    return false
+end
+function LS.b_hook(a)
+    local B = LS.B
+    local cls = try(function() return a:GetClass() end)
+    local full = cls and try(function() return cls:GetFullName() end)
+    local cpath = full and full:match("^%S+ (.+)$")
+    local addr = cls and try(function() return cls:GetAddress() end)
+    if not cpath or B.hooked[cpath] == addr then return end
+    B.hooked[cpath] = addr                                              -- (a reloaded level = a new class: hooked again)
+    local names, n = {}, 0
+    try(function() cls:ForEachFunction(function(f) names[#names + 1] = f:GetFName():ToString() end) end)
+    for _, fn in ipairs(names) do
+        if LS.b_wanted(fn) then
+            local map = Game.map
+            local ok = pcall(RegisterHook, cpath .. ":" .. fn, function(ctx, ...)
+                B.arity[fn] = select("#", ...)
+                if B.applying or Game.map ~= map then return end
+                local key = "B " .. map .. ":" .. fn
+                local cnt = (tonumber(tostring(Ledger[key] or ""):match("^(%d+)")) or 0) + 1
+                B.done[key] = cnt
+                send(key, ("%d,%d"):format(cnt, B.arity[fn]))
+                log("ch3: level script event here: %s (%d params)", fn, B.arity[fn])
+            end)
+            if ok then n = n + 1 end
+        end
+    end
+    log("ch3: level script events hooked in %s: %d", tostring(Game.map), n)
+end
+function LS.b_apply(a)
+    local B = LS.B
+    if LS.busy == true then return end                                   -- (not during a scripted sequence)
+    if B.world ~= LS.addr then                                          -- arrived in this area: the team's events
+        B.world = LS.addr
+        for key in pairs(Ledger) do if key:sub(1, 2) == "B " then B.pend[key] = true end end
+    end
+    for key in pairs(B.pend) do
+        B.pend[key] = nil
+        local map, fn = key:match("^B ([^:]+):(.+)$")
+        local n, ar = tostring(Ledger[key] or ""):match("^(%d+),(%d+)$")
+        n, ar = tonumber(n), tonumber(ar)
+        if map == Game.map and n and n > (B.done[key] or 0) then
+            B.done[key] = n
+            if ar == 0 and try(function() return a[fn] end) then
+                B.applying = true
+                local ok = pcall(function() a[fn](a) end)
+                B.applying = false
+                stats.applied = stats.applied + 1
+                log("ch3: friend's level script event %s -> called (%s)", fn, ok and "ok" or "failed")
+            else
+                log("ch3: friend's level script event %s not called (%s params)", fn, tostring(ar))
+            end
+        end
+    end
+end
 local function read_ls()
     local a, d = ls_actor()
     if not a then
@@ -1104,6 +1300,7 @@ local function read_ls()
         return
     end
     read_guards(a, d)
+    if opt("sync_lsevents", true) and opt("sync_activations") then LS.b_hook(a); LS.b_apply(a) end
     local cur = {}
     for _, f in ipairs(d.flags) do cur[f[1]] = a[f[1]] == true end
     local exp = opt("sync_levelscript_exp", false)
@@ -1351,6 +1548,21 @@ local function find_pickup(name, t)
     end
     for _, o in pairs(Objs) do if o.k == "item" and not o.gone then consider(o) end end
     for _, g in ipairs(RecentGone) do if t - g.t < 4 then consider(g) end end
+    -- 1.8.4: tapes and keys have a display name ("WELCOME TO PLAYTIME", "Gas Production Zone Key") that matches
+    -- no row name - the world copy then never vanished for the friends (bug report). Fallback: the only tape /
+    -- key actor right next to us. (Not in Dream One: its tape drives the dream - each player keeps their own.)
+    if not best and Game.map ~= "MP_DreamOne_Main" then
+        local want = n:find("key", 1, true) and "key" or "vhs_tape"
+        local hits = {}
+        local function near(c)
+            if Ledger["X " .. c.id] ~= nil or not c.loc or not c.id:lower():find(want, 1, true) then return end
+            local d = math.min(dist(c.loc, PawnLoc), dist(c.loc, PrevLoc))
+            if d < 300 then hits[#hits + 1] = c end
+        end
+        -- (review: only a tape / key actor that just VANISHED here - one still lying around is never taken)
+        for _, g in ipairs(RecentGone) do if t - g.t < 4 then near(g) end end
+        if #hits == 1 then best = hits[1] end
+    end
     if best then
         send("X " .. best.id, n ~= "" and n or "-")
         local o = Objs[best.id]
@@ -1521,8 +1733,13 @@ local function receive(r)
     elseif kind == "V" then
         if r.live and val == "1" then ride_news(r.from, id) end   -- transient: never in the ledger
         return
-    elseif kind == "M" then
+    elseif kind == "M" or kind == "L" then
         if val ~= "1" and val ~= "0" then return end
+    elseif kind == "B" then
+        if not val:match("^%d+,%d+$") or not id:find(":", 1, true) then return end
+        if not merge(key, val) then return end
+        LS.B.pend[key] = true
+        return
     elseif not FIELDS[kind] then return end
     if not merge(key, val) then return end
     if kind == "C" then
@@ -1538,7 +1755,9 @@ local function receive(r)
         return
     end
     if FIELDS[kind] then
+        W_NOT_LIVE = not r.live                         -- (global flag: no new local in this chunk)
         if o and o.seen then apply_obj(o, kind) end    -- not loaded yet: done when it is first seen
+        W_NOT_LIVE = nil
         return
     end
     if not handle(kind, val, id, r.live and r.from or nil) then Pending[#Pending + 1] = key end
@@ -1571,6 +1790,14 @@ local function read_one(id, t)
         o.seen = cur
         -- a lockdown door that waited for the level script (first sight still: nothing else happened to it)
         if o.lock_wait then apply_obj(o, "M", o.lock_wait == "first") end
+    end
+    if o.k == "sim" and o.k_check and t >= o.k_check then
+        o.k_check = nil
+        if cur.lk and Ledger["K " .. o.id] == "1" and (o.k_tries or 0) < 3 then
+            o.done.K = nil
+            log("ch3: %s locked again by the game - unlocking once more", o.id)
+            apply_obj(o, "K")
+        end
     end
     if o.k == "sim" then retry_uses(o, cur, t)
     elseif o.k == "mov" and o.retry_at and t >= o.retry_at then

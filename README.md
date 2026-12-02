@@ -9,8 +9,8 @@ It's free to play, with no account needed. You just need the launcher.
 
 ## Download
 
-Download the latest **[`PoppyCoop_Launcher_1.8.3.zip`](Upload%20to%20GitHub%20-%201.8.3/PoppyCoop_Launcher_1.8.3.zip)**
-(folder `Upload to GitHub - 1.8.3`, or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
+Download the latest **[`PoppyCoop_Launcher_1.8.4.zip`](Upload%20to%20GitHub%20-%201.8.4/PoppyCoop_Launcher_1.8.4.zip)**
+(folder `Upload to GitHub - 1.8.4`, or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
 
 Windows may show "Windows protected your PC" because the launcher isn't signed:
 click **More info → Run anyway**. The same exe also runs on Linux / Steam Deck through Proton.
@@ -114,6 +114,17 @@ puzzle steps, inventory, item pickups, moving parts with sane values). Anything 
 - Rule of thumb: no engine errors in normal play. Each error leaks memory in UE4SS 3.0.1 and eventually crashes the game.
 
 ## Changelog
+
+### 1.8.4
+- **Chapter 3: much more is shared** - tested area by area with two games:
+  - **batteries:** where a battery is put down (for example in a socket), it lies there for your friend too
+  - **green power:** a green receiver your friend charges gets the power on your side too
+  - **levers both ways** (the cable car levers in the Dome were never shared when pulled down)
+  - **more doors:** doors that were counted like buttons, sliding and pull doors (Home Sweet Home, Bridge, the door behind the first hand scanner), doors the game locks again after loading
+  - **puzzle results:** when a puzzle is solved (power cable, battery socket, hand scanner) the game runs the same result for your friend - for example the turnstiles in the tunnels
+  - **tapes and keys** your friend picks up are gone for you too
+- **Chapter 3: hands no longer swapped** - your friend's left hand is the left hand on your screen too.
+- **Same game settings with and without the mod (Linux / Steam Deck).**
 
 ### 1.8.3
 - **Report bugs right from the launcher:** press **Report a bug** on a chapter page, describe what happened and send it - your log goes along automatically, straight to our Discord.

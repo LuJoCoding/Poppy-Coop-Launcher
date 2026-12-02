@@ -508,7 +508,8 @@ local function scan_hands(pawn)
     HS.tries = HS.tries + 1
     HS.next = P.game_time() + (HS.tries < 4 and 5 or 30)
     local pl = pawn:K2_GetActorLocation()
-    local r = Game.pc and try(function() return Game.pc:GetControlRotation() end)
+    local r = (Game.pc and try(function() return Game.pc:GetControlRotation() end))
+        or try(function() return pawn:K2_GetActorRotation() end)
     local yr = rad(r and r.Yaw or 0)
     local list = {}
     for _, a in ipairs(FindAllOf("WiredHand") or {}) do
@@ -517,15 +518,25 @@ local function scan_hands(pawn)
             if path and not path:find("Default__", 1, true) then
                 local l = a:K2_GetActorLocation()
                 local dx, dy, dz = l.X - pl.X, l.Y - pl.Y, l.Z - pl.Z
-                if dx * dx + dy * dy + dz * dz < 150 * 150 then       -- this player's (resting on the launchers)
-                    local side = (dx * -sin(yr) + dy * cos(yr)) > 0 and "R" or "L"
-                    list[#list + 1] = { path = path, addr = a:GetAddress(), side = side }
+                if dx * dx + dy * dy + dz * dz < 150 * 150 and not a:IsShootingForward() and not a:IsHolding() then
+                    list[#list + 1] = { path = path, addr = a:GetAddress(), lat = dx * -sin(yr) + dy * cos(yr) }
                 end
             end
         end
     end
-    if #list > 0 then HS.list = list end
-    if #list > 0 or HS.tries >= 8 then log("figure: own GrabPack hands found: %d", #list) end
+    -- 1.8.4: sides by ORDER (the hand more to the left = L) and only for two resting hands clearly apart - the
+    -- old per-hand test ran right at a load / respawn, when both hands could sit on one side: then both were
+    -- labelled the same and a friend saw the wrong hand fly (bug report: "hands swapped"). Else: try again later.
+    if #list == 2 then
+        table.sort(list, function(a, b) return a.lat < b.lat end)
+        if list[2].lat - list[1].lat >= 10 then list[1].side, list[2].side = "L", "R"; HS.list = list end
+    elseif #list == 1 and HS.tries >= 3 then          -- one hand only (the other one not given yet / destroyed)
+        list[1].side = list[1].lat > 0 and "R" or "L"; HS.list = list
+    end
+    if HS.list or HS.tries >= 8 then
+        log("figure: own GrabPack hands found: %d (%s)", #list, HS.list and (HS.list[1].side .. "=" .. ("%.0f"):format(HS.list[1].lat)
+            .. (HS.list[2] and (" " .. HS.list[2].side .. "=" .. ("%.0f"):format(HS.list[2].lat)) or "")) or "rejected")
+    end
 end
 function F.hand_tokens()
     local pawn = Game.pawn
