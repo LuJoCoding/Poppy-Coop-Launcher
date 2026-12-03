@@ -871,14 +871,23 @@ static void sync_game_settings(const Chapter& c) {
 // places each window in its part of the screen and keeps it there (splitscreen.h). g_game_pid: window -> process.
 static bool g_split_on = false;
 static DWORD g_game_pid[8] = {};
-static std::wstring split_args() { return g_split_on ? L" -windowed" : L""; }
+// 1.8.7: the window's place + size go along at the start (-ResX/-ResY = the picture, -WinX/-WinY = where): the
+// game window is born at its spot. Before, it started at 1280x720 and the launcher then stretched it - a
+// player's game crashed in that resize (DXGI ResizeBuffers DXGI_ERROR_INVALID_CALL, 1280x720 -> 3440x1440,
+// crash report 2026-12-03). Removing the frame afterwards keeps the picture size: no resize any more.
+// (also stops the game from switching to the resolution in its own settings: the command line wins)
+static std::wstring (*g_split_place)(int window) = nullptr;     // set by splitscreen.h
+static std::wstring split_args(int window = 0) {
+    if (!g_split_on) return L"";
+    return L" -windowed" + (g_split_place ? g_split_place(window) : std::wstring());
+}
 static bool launch_game(const Chapter& c, int window = 0, const std::wstring& name = L"", const std::wstring& color = L"", const std::wstring& room = L"") {
     if (window == 0) { keep_previous_log(c); sync_game_settings(c); }   // (more windows of one game share these: only the first)
     write_launch_mark(c);
     if (window > 0 || by_folder(c) || !*c.appid) {
         std::wstring exe = c.dir + L"\\" + c.exe;
         LaunchOpts lo = parse_launch_options(launch_options(c));
-        std::wstring cmd = L"\"" + exe + L"\"" + split_args() + lo.args;
+        std::wstring cmd = L"\"" + exe + L"\"" + split_args(window) + lo.args;
         EnvScope env_scope(lo.env);
         std::pair<const wchar_t*, std::wstring> envs[] = { { L"POPPYCOOP_LAUNCHED", L"1" }, { L"POPPYCOOP_NAME", name }, { L"POPPYCOOP_COLOR", color },
             { L"POPPYCOOP_ROOM", room }, { L"POPPYCOOP_INSTANCE", window > 0 ? std::to_wstring(window) : L"" } };

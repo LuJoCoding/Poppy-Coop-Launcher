@@ -359,7 +359,7 @@ function DoorCls.pole_step(o, cur, t)
     if not a then return end
     local pos = d < 0                                  -- (live: true turns it to a smaller yaw)
     if o.flip then pos = not pos end
-    o.o_last, o.o_tries, o.o_next, o.o_quiet = { yaw = cur.yaw, pos = pos }, (o.o_tries or 0) + 1, t + 0.8, t + 4
+    o.o_last, o.o_tries, o.o_next, o.o_quiet = { yaw = cur.yaw, pos = pos }, (o.o_tries or 0) + 1, t + 0.35, t + 4
     a:RotatePole(pos)
     stats.applied = stats.applied + 1
 end
@@ -467,6 +467,9 @@ local KINDS = {
     -- 1.8.6: HSH rail platform (pulled along its spline, slides back when let go): its timeline position, set with
     -- UTimelineComponent::SetPlaybackPosition(pos, fire events, fire update) - moves it, checked live 2026-12-03
     { cls = "BP_PuzzlePlatform_C", k = "slide" },
+    -- 1.8.7: Intro hanging platform pulled with the hand that runs back when let go (BP_ReturnToDraggable_C: the
+    -- same HorizontalDistance / VerticalDistance as the rocket pad, checked live 2026-12-03; user report: not synced)
+    { cls = "BP_ReturnToDraggable_C", k = "slide" },
     -- 1.8.6: everything players drag with the hand (BP_Pull_C: blocks to climb on, tables, cabinets, barrels -
     -- HandInteractable, FindAllOf includes the subclasses): like batteries (dragged live BT, rest Y)
     { cls = "BP_Pull_C", k = "batt" },
@@ -519,7 +522,9 @@ local ScanFast = 0      -- steps left at the fast rate
 local RecentGone = {}   -- items that vanished recently: { id, row, loc, t }
 local RecvItem = {}     -- normalised item name a friend got (live) -> { t, pos } (fallback for the X entry)
 local XFor = {}         -- normalised item name -> time a friend told us which world actor it was (cleared after RECV_ITEM_TTL)
-local Slice = { list = nil, i = 0 }   -- objects read in slices
+local Slice = { list = nil, i = 0, step = 0.05, pass_min = 0.3, t0 = 0 }   -- objects read in slices
+-- 1.8.7: a slice every 50 ms (each at most SLICE_BUDGET), a new pass over all objects at most every 0.3 s - was 4
+-- slices per second, so in big areas one pass took 2-3 s and a friend saw a change that much later (user report)
 -- the current area's level script actor (LSD): path/address cache, flags at the last read, events called
 -- busy: true (a sequence runs: busy_why) / false / "unknown" (none of the flags readable) / nil (not read yet)
 -- lock: name of a set lock flag / false / nil
@@ -672,9 +677,10 @@ local function apply_obj(o, kind, first)
         return
     end
     if kind == "H" then
-        local x, y = tostring(v):match("^(%-?%d+),(%-?%d+)$")
+        local x, y = tostring(v):match("^(%-?%d+),(%-?%d+)")   -- (1.8.7: may have ",<counter>" behind)
         if not x then return end
         local to = { X = tonumber(x), Y = tonumber(y), Z = 0 }
+        if o.cls == "BP_ReturnToDraggable_C" then DoorCls.hold_set(o, to) end
         if o.seen.pos and dist(o.seen.pos, to) < 20 then return end
         local a = fresh(o)
         if not a then return end
@@ -1662,7 +1668,11 @@ local function has_tag(t)          -- true / false, nil = no game state yet
 end
 local function upgrade_of(name) return UPGRADES[norm(name)] end
 local function skip_item(name) local l = name:lower(); return name == "" or l == "none" or l == "wire hand" end
-local Inv = { seen = nil, now = nil }
+local Inv = { seen = nil, now = nil, t0 = nil, retry = nil }
+-- 1.8.7: GrabPack upgrades only once the game has restored its own state (save tags such as Items.Grabpack2 come
+-- ~1 s AFTER the first inventory read: a joining friend called "Activate Grabpack 2" a second time and got doubled
+-- hands - seen live 2026-12-03, the old "Wire Hand x2" report)
+Inv.SETTLE = 6
 local Had = {}       -- item name -> most we had (this world)
 local Used = {}      -- item name -> count we had before it went down (a used-up key is never given back)
 local Upgraded = {}  -- upgrade event already called (this world)
@@ -1686,6 +1696,42 @@ local function read_inventory_items(inv)
     end)
     return ok and m or nil
 end
+-- 1.8.7: the Rocket / Flare Hand lies in a capsule (BP_RocketGun_Capsule_C / BP_FlareGun_Capsule_C: no Item actor,
+-- so it never vanished for the friend - user report). Picking it up makes the game destroy the hand and glass
+-- components (checked live 2026-12-03: RocketHand + SM_Capsule_A invalid after). Once anyone in the team has that
+-- hand (it is in our inventory: picked up here or given by the friend) our capsule is emptied the same way.
+Inv.CAPSULES = { "BP_RocketGun_Capsule_C", "BP_FlareGun_Capsule_C" }
+Inv.CAPSULE_PARTS = { "RocketHand", "FlareHand", "SM_Capsule_A" }
+Inv.cap_done = {}            -- capsule address -> emptied (per world)
+Inv.given = {}               -- hand name -> the friend gave it to us (kept over worlds: also after a reload)
+function Inv.empty_capsules()
+    local t = now()
+    if t < (Inv.cap_next or 0) then return end
+    Inv.cap_next = t + 2
+    if not Inv.now then return end
+    for _, cn in ipairs(Inv.CAPSULES) do
+        local list = FindAllOf(cn)
+        for _, a in ipairs(list or {}) do
+            if valid(a) then
+                local item = try(function() return a.Item.DisplayName:ToString() end)
+                local addr = try(function() return a:GetAddress() end)
+                -- only a hand the FRIEND gave us (Inv.given): where WE picked it up, the game already emptied the
+                -- capsule - and its hand component lives on (on our GrabPack? valid after the pickup, live test)
+                if item and Inv.given[item] and addr and not Inv.cap_done[addr] then
+                    Inv.cap_done[addr] = true
+                    local n = 0
+                    for _, part in ipairs(Inv.CAPSULE_PARTS) do
+                        local c = try(function() return a[part] end)
+                        if valid(c) then c:K2_DestroyComponent(a); n = n + 1 end   -- K2_DestroyComponent(UObject*): the owner
+                    end
+                    local box = try(function() return a.Box end)
+                    if valid(box) and n > 0 then box:SetCollisionEnabled(0) end    -- (no second pick-up)
+                    if n > 0 then log("ch3: capsule %s emptied (%s is in the team)", a:GetFName():ToString(), item) end
+                end
+            end
+        end
+    end
+end
 local function apply_item(name, qty)
     if skip_item(name) then return true end
     if not Inv.now then return false end              -- inventory not read yet in this world
@@ -1693,6 +1739,10 @@ local function apply_item(name, qty)
     if not inv then return false end
     local have = math.max(Inv.now[name] or 0, Had[name] or 0)
     if qty <= have then return true end
+    if (name == GP2_ITEM or upgrade_of(name)) and opt("sync_hands") and (not Inv.t0 or now() - Inv.t0 < Inv.SETTLE) then
+        Inv.retry = true
+        return false                                  -- (again in a moment)
+    end
     if name == GP2_ITEM then
         if not opt("sync_hands") then return true end
         local h = has_tag(GP2_TAG)
@@ -1708,6 +1758,7 @@ local function apply_item(name, qty)
         local fn = try(function() return pawn[ev] end)
         if not fn then log("ch3: pawn has no %s", ev); return true end
         Upgraded[name] = true
+        Inv.given[name] = true
         if P.crumb then P.crumb("ch3: " .. ev) end
         fn(pawn)                                      -- BP_WireCharacter_C "<event>" (no params)
         log("ch3: friend's %s -> %s", name, ev)
@@ -1773,7 +1824,16 @@ local function read_inventory(t)
     local cur = read_inventory_items(inv)
     if not cur then return end
     Inv.now = cur
+    if Inv.retry and Inv.t0 and now() - Inv.t0 >= Inv.SETTLE then
+        Inv.retry = nil
+        for _, key in ipairs(Order) do
+            local name = key:match("^I (.+)$")
+            if name and (name == GP2_ITEM or upgrade_of(name)) then apply_item(name, tonumber(Ledger[key]) or 0) end
+        end
+    end
+    pcall(Inv.empty_capsules)
     if Inv.seen == nil then
+        Inv.t0 = now()
         -- first read in this world: what we have is shared too, what the team has comes to us (apply pending)
         Inv.seen = cur
         for name, q in pairs(cur) do
@@ -2013,13 +2073,15 @@ end
 -- one slice of the objects (every object is read once per POLL)
 local function read_slice(t)
     if not Slice.list or Slice.i >= #Slice.list then
+        if t - Slice.t0 < Slice.pass_min then return end
+        Slice.t0 = t
         local l = {}
         for id, o in pairs(Objs) do if KEYS_OF[o.k] then l[#l + 1] = id end end
         Slice.list, Slice.i, Acts = l, 0, 0
     end
     -- a quarter of the objects, but at most OBJ_PER_SLICE and SLICE_BUDGET s (each read is a StaticFindObject +
     -- address check + a few properties): in a big area one pass just takes longer than POLL (REVIEW2 M7)
-    local n = math.min(math.ceil(#Slice.list / SLICES), OBJ_PER_SLICE)
+    local n = OBJ_PER_SLICE
     local c0 = os.clock()
     for _ = 1, n do
         Slice.i = Slice.i + 1
@@ -2078,15 +2140,17 @@ table.insert(P.Handlers.tick, function(dt, have)
     end
     if InHead > InTail and InTail > 0 then InHead, InTail = 1, 0 end   -- empty: the indices start over
     if Game.dead then return end
-    if opt("sync_activations") then pcall(DoorCls.bat_tick, dt); pcall(DoorCls.aim_tick) end   -- 1.8.5: batteries / pole aim of friends
+    if opt("sync_activations") then pcall(DoorCls.bat_tick, dt); pcall(DoorCls.aim_tick); pcall(DoorCls.hold_tick) end   -- 1.8.5: batteries / pole aim of friends
     dt = dt or 0
     timer_scan, timer_poll, timer_obj = timer_scan + dt, timer_poll + dt, timer_obj + dt
     local step = ScanFast > 0 and SCAN_FAST or SCAN_STEP
-    if timer_scan < step and timer_poll < POLL and timer_obj < POLL / SLICES then return end
+    -- 1.8.7: whatever is waiting goes out at the next frame (level script events, hooks), not at the next read
+    if #Outbox > 0 and now() - (stats.flushed or 0) >= 0.05 then stats.flushed = now(); flush() end
+    if timer_scan < step and timer_poll < POLL and timer_obj < Slice.step then return end
     -- world changed under us (respawn / area load): caches are cleared by the unload handler, start over
     if Game.world_check and not Game.world_check() then timer_scan, timer_poll, timer_obj = 0, 0, 0; return end
     if timer_scan >= step then timer_scan = 0; ScanFast = math.max(0, ScanFast - 1); scan_step() end
-    if timer_obj >= POLL / SLICES then
+    if timer_obj >= Slice.step then
         timer_obj = 0
         if opt("sync_activations") then
             if P.crumb then P.crumb("ch3: objects") end
@@ -2106,7 +2170,7 @@ local function reset_world()
     Slice.list, Slice.i = nil, 0
     ScanFast = 14             -- ~two rounds of what an area has (switched-off / other-area kinds cost no step)
     GS.path, GS.addr, GS.next = nil, nil, 0
-    TagSeen, TagNew, Inv.seen, Inv.now = nil, {}, nil, nil
+    TagSeen, TagNew, Inv.seen, Inv.now, Inv.t0, Inv.retry, Inv.cap_done = nil, {}, nil, nil, nil, nil, {}
     if CP.map then CP.prev = { map = CP.map, id = CP.id } end
     CP.map, CP.id = nil, nil
     Upgraded = {}
@@ -2147,6 +2211,7 @@ table.insert(P.Handlers.state, function()
                 if c and (not best or c == "attached") then
                     local l, r = a:K2_GetActorLocation(), a:K2_GetActorRotation()
                     best, bestv = c, (" BT=%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%s"):format(l.X, l.Y, l.Z, r.Pitch, r.Yaw, r.Roll, id)
+                    P.CH3.bat_at = { X = l.X, Y = l.Y, Z = l.Z, t = now() }   -- 1.8.7: for the figure (coop_fig3 "LB=1")
                 end
             end
         end
@@ -2250,6 +2315,27 @@ function DoorCls.turret_tick()
     end
 end
 DoorCls.aim = { shown = {}, next = 0 }
+-- 1.8.7: the Intro hanging platform (BP_ReturnToDraggable_C) runs back every frame while no hand of THIS player
+-- holds it (its tick sets the velocity to -max - ResetTime / MaxHorizontalSpeed don't stop it, checked live): while
+-- a friend pulls it, their position is set again every frame (the tick then moves it back ~1 frame: ~30 cm).
+-- The puller repeats the position every second while it is out, so a held platform stays out here; after 2.5 s
+-- without news (or the friend's at 0) ours is let go and runs back like theirs.
+DoorCls.held = {}
+function DoorCls.hold_set(o, to)
+    if math.abs(to.X) < 5 and math.abs(to.Y) < 5 then DoorCls.held[o.id] = nil; return end
+    o.h_hold, o.h_hold_until = to, now() + 2.5
+    DoorCls.held[o.id] = true
+end
+function DoorCls.hold_tick()
+    if not next(DoorCls.held) then return end
+    local t = now()
+    for id in pairs(DoorCls.held) do
+        local o = Objs[id]
+        local a = o and t < (o.h_hold_until or 0) and fresh(o)
+        if a then a.HorizontalDistance, a.VerticalDistance = o.h_hold.X, o.h_hold.Y
+        else DoorCls.held[id] = nil end
+    end
+end
 -- 1.8.6: rail-pulled parts (rocket pad, HSH platform) follow the puller live: every 0.15 s (from aim_tick) the
 -- position goes out when it moved since the last send - not while a friend's position is being applied (h_quiet)
 function DoorCls.slide_tick()
@@ -2261,9 +2347,13 @@ function DoorCls.slide_tick()
             if cur and cur.pos then
                 local last = o.h_last or o.home
                 if not last then o.h_last = cur.pos
-                elseif dist(cur.pos, last) > 12 then
-                    o.h_last, o.home = cur.pos, cur.pos
-                    send("H " .. id, ("%.0f,%.0f"):format(cur.pos.X, cur.pos.Y))
+                elseif dist(cur.pos, last) > 12 or (o.cls == "BP_ReturnToDraggable_C" and now() - (o.h_sent or 0) >= 1
+                        and (math.abs(cur.pos.X) > 12 or math.abs(cur.pos.Y) > 12)) then
+                    o.h_last, o.home, o.h_sent = cur.pos, cur.pos, now()
+                    -- (the return platform: a counter behind, so the repeat isn't dropped as "same value")
+                    local seq = ""
+                    if o.cls == "BP_ReturnToDraggable_C" then o.h_seq = (o.h_seq or 0) + 1; seq = "," .. o.h_seq end
+                    send("H " .. id, ("%.0f,%.0f"):format(cur.pos.X, cur.pos.Y) .. seq)
                 end
             end
         end

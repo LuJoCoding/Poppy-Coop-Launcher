@@ -58,6 +58,16 @@ static bool split_rect(int w, int n, RECT& out) {
     return true;
 }
 
+// 1.8.7: the start arguments for game window `w` (core.h split_args): it is window w+1 of w+1 running ones
+// (they start one after another; a 3rd window turns the layout into quarters - the first two move then)
+static std::wstring split_place_args(int w) {
+    RECT r;
+    if (!split_rect(w, w + 1, r)) return L"";
+    return L" -ResX=" + std::to_wstring(r.right - r.left) + L" -ResY=" + std::to_wstring(r.bottom - r.top) +
+           L" -WinX=" + std::to_wstring(r.left) + L" -WinY=" + std::to_wstring(r.top);
+}
+static const bool g_split_place_set = (g_split_place = split_place_args, true);
+
 struct FindGameWnd { DWORD pid; HWND found; std::vector<std::pair<HWND, DWORD>> all; };
 static BOOL CALLBACK split_wnd_cb(HWND h, LPARAM lp) {
     auto* f = (FindGameWnd*)lp;

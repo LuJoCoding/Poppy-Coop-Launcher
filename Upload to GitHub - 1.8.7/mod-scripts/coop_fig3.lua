@@ -128,6 +128,8 @@ local function tint(comp, rgb)
 end
 
 F.CABLE_EXTRA = 5      -- extra cable pieces per hand (a cable with up to 5 corners)
+F.BAT_BACK = 35        -- 1.8.7: cm a battery-carrying hand is drawn in front of the battery's grip
+F.BEAM_RGB = { 0.05, 0.75, 1.0 }   -- 1.8.7: a cable carrying power (bright cyan, like the game's beam)
 function F.ckey(h)
     local c = h and h.corners
     if not c or #c == 0 then return "" end
@@ -165,6 +167,23 @@ local function get(p, name)
     local a = i and p.parts[i]
     if a and a:IsValid() then return a end
     return nil
+end
+function F.cable_look(p, side, beam)
+    local rgb = beam and F.BEAM_RGB or nil
+    for i = 0, F.CABLE_EXTRA do
+        local sa = get(p, i == 0 and ("cable" .. side) or ("cable" .. side .. i))
+        if sa then pcall(function()
+            local comp = sa.StaticMeshComponent
+            local m = comp and comp:IsValid() and comp:GetMaterial(0)
+            if not (m and m:IsValid()) then return end
+            local c = rgb or COL.cable
+            if m:GetClass():GetFName():ToString() == "MaterialInstanceDynamic" then
+                m:SetVectorParameterValue(FName("Color"), { R = c[1], G = c[2], B = c[3], A = 1.0 })
+            else
+                tint(comp, c)
+            end
+        end) end
+    end
 end
 
 -- the local player's GrabPack hands (mesh + the materials its components really use): the friend gets the same
@@ -484,7 +503,16 @@ function F.update(p, st, c, dt, crouch, dead, swing, bob, amount)
             local Yx, Yy, Yz, Zx, Zy, Zz = fdx, fdy, fdz, fux, fuy, fuz
             local hx2, hy2, hz2 = rx, ry, rz
             if e > 0.002 and tg and not dead then
-                hx2, hy2, hz2 = rx + (tg.x - rx) * e, ry + (tg.y - ry) * e, rz + (tg.z - rz) * e
+                local tx, ty, tz = tg.x, tg.y, tg.z
+                if tg.bat then
+                    -- 1.8.7: carrying a battery: their hand's actor is inside the battery's grip - drawn there, it
+                    -- stuck out of the battery (user screenshots). Pulled back towards the launcher by F.BAT_BACK,
+                    -- so the palm lies on the battery's near side, as the carrier sees it.
+                    local bx, by, bz, bl = norm(rx - tx, ry - ty, rz - tz)
+                    local k = math.min(F.BAT_BACK, bl * 0.7)
+                    tx, ty, tz = tx + bx * k, ty + by * k, tz + bz * k
+                end
+                hx2, hy2, hz2 = rx + (tx - rx) * e, ry + (ty - ry) * e, rz + (tz - rz) * e
                 local vx, vy, vz, vl = norm(tg.x - rx, tg.y - ry, tg.z - rz)
                 if vl > 5 then
                     -- palm along the flight, fingers as close to "up" as possible
@@ -498,6 +526,13 @@ function F.update(p, st, c, dt, crouch, dead, swing, bob, amount)
             if cab then
                 local out = e > 0.03 and tg ~= nil and not dead
                 if out ~= (f.cable[side] or false) then f.cable[side] = out; cab:SetActorHiddenInGame(not out) end
+                -- 1.8.7: power in the friend's cable: a thick glowing blue beam like the game's (was a thin black
+                -- cable - user report); recoloured only on change, every piece's own material
+                local beam = out and tg.elec == true
+                if (f.cable["beam" .. side] or false) ~= beam then
+                    f.cable["beam" .. side] = beam
+                    F.cable_look(p, side, beam)
+                end
                 -- 1.8.5: the cable over the friend's corners (power poles, hand launchers): launcher -> corners -> hand
                 local path = {}
                 if out then
@@ -520,7 +555,8 @@ function F.update(p, st, c, dt, crouch, dead, swing, bob, amount)
                             local cx, cy2, cz, len = norm(P1[1] - P0[1], P1[2] - P0[2], P1[3] - P0[3])
                             local Xx2, Xy2, Xz2 = norm(Ry * cz, -Rx * cz, Rx * cy2 - Ry * cx)
                             place(sa, (P0[1] + P1[1]) / 2, (P0[2] + P1[2]) / 2, (P0[3] + P1[3]) / 2, rot_xz(Xx2, Xy2, Xz2, cx, cy2, cz))
-                            scale(f, name, sa, T.cable / 100, T.cable / 100, math.max(0.01, len / 100))
+                            local th = (f.cable["beam" .. side] and 3.5 or 1) * T.cable / 100
+                            scale(f, name, sa, th, th, math.max(0.01, len / 100))
                         end
                     end
                 end
@@ -536,6 +572,33 @@ end
 -- actor position goes into the state line as " L=x,y,z" (main.lua parses it into the friends' p.hand / p.ext).
 local HS = { list = nil, next = 0, tries = 0 }
 F.HS = HS
+-- 1.8.7: which side a hand belongs to, from its gun: the hand hangs on its wire gun, the gun on the pawn's
+-- "Left Gun Scene" / "Right Gun Scene" (checked live in the Intro). Nil if not attached like that. The old guess
+-- from the camera direction swapped the hands for good when the scan ran while a cutscene / respawn camera faced
+-- the other way (user report 1.8.6: a friend saw the green hand fly while the blue one was shot).
+function HS.gun_side(a)
+    local g = a:GetAttachParentActor()
+    if not (g and g:IsValid()) then return nil end
+    local rc = g:K2_GetRootComponent()
+    if not (rc and rc:IsValid()) then return nil end
+    local pc = rc:GetAttachParent()
+    if not (pc and pc:IsValid()) then return nil end
+    local n = pc:GetFName():ToString()
+    if n:find("Left", 1, true) then return "L" end
+    if n:find("Right", 1, true) then return "R" end
+    return nil
+end
+-- 1.8.7: the hand's gun (path), if it is a PoweredWireGun (both CH3 guns: PoweredWireGun / GreenWireGunPrototype)
+function HS.gun_path(a)
+    local g = a:GetAttachParentActor()
+    if not (g and g:IsValid()) then return nil end
+    local c, ok = g:GetClass(), false
+    while c and c:IsValid() do
+        if c:GetFName():ToString() == "PoweredWireGun" then ok = true; break end
+        c = c:GetSuperStruct()
+    end
+    return ok and fullpath(g) or nil
+end
 local function scan_hands(pawn)
     HS.tries = HS.tries + 1
     HS.next = P.game_time() + (HS.tries < 4 and 5 or 30)
@@ -551,7 +614,9 @@ local function scan_hands(pawn)
                 local l = a:K2_GetActorLocation()
                 local dx, dy, dz = l.X - pl.X, l.Y - pl.Y, l.Z - pl.Z
                 if dx * dx + dy * dy + dz * dz < 150 * 150 and not a:IsShootingForward() and not a:IsHolding() then
-                    list[#list + 1] = { path = path, addr = a:GetAddress(), lat = dx * -sin(yr) + dy * cos(yr) }
+                    list[#list + 1] = { path = path, addr = a:GetAddress(), lat = dx * -sin(yr) + dy * cos(yr),
+                                        gun = try(function() return HS.gun_side(a) end),
+                                        gpath = try(function() return HS.gun_path(a) end) }
                 end
             end
         end
@@ -559,14 +624,18 @@ local function scan_hands(pawn)
     -- 1.8.4: sides by ORDER (the hand more to the left = L) and only for two resting hands clearly apart - the
     -- old per-hand test ran right at a load / respawn, when both hands could sit on one side: then both were
     -- labelled the same and a friend saw the wrong hand fly (bug report: "hands swapped"). Else: try again later.
-    if #list == 2 then
+    if #list == 2 and list[1].gun and list[2].gun and list[1].gun ~= list[2].gun then
+        list[1].side, list[2].side = list[1].gun, list[2].gun; HS.list = list
+    elseif #list == 1 and list[1].gun then
+        list[1].side = list[1].gun; HS.list = list
+    elseif #list == 2 then
         table.sort(list, function(a, b) return a.lat < b.lat end)
         if list[2].lat - list[1].lat >= 10 then list[1].side, list[2].side = "L", "R"; HS.list = list end
     elseif #list == 1 and HS.tries >= 3 then          -- one hand only (the other one not given yet / destroyed)
         list[1].side = list[1].lat > 0 and "R" or "L"; HS.list = list
     end
     if HS.list or HS.tries >= 8 then
-        log("figure: own GrabPack hands found: %d (%s)", #list, HS.list and (HS.list[1].side .. "=" .. ("%.0f"):format(HS.list[1].lat)
+        log("figure: own GrabPack hands found: %d by %s (%s)", #list, (list[1] and list[1].gun) and "gun" or "position", HS.list and (HS.list[1].side .. "=" .. ("%.0f"):format(HS.list[1].lat)
             .. (HS.list[2] and (" " .. HS.list[2].side .. "=" .. ("%.0f"):format(HS.list[2].lat)) or "")) or "rejected")
     end
 end
@@ -632,6 +701,21 @@ function F.hand_tokens()
     end
     local pl = pawn:K2_GetActorLocation()
     local out = ""
+    -- 1.8.7: the hand that carries a battery (the one nearest to it): its actor sits INSIDE the battery's grip, so
+    -- the friend's figure drew its hand stuck in the battery (user screenshots) - "LB=1" lets them draw it in front
+    local bat = P.CH3 and P.CH3.bat_at
+    if bat and os.clock() - (bat.t or 0) > 0.5 then bat = nil end         -- (coop_ch3 times are os.clock())
+    local bat_side, bat_d = nil, 120 * 120
+    if bat then
+        for _, e in ipairs(HS.list) do
+            local a = StaticFindObject(e.path)
+            if a and a:IsValid() and a:GetAddress() == e.addr then
+                local l = a:K2_GetActorLocation()
+                local d = (l.X - bat.X) ^ 2 + (l.Y - bat.Y) ^ 2 + (l.Z - bat.Z) ^ 2
+                if d < bat_d then bat_side, bat_d = e.side, d end
+            end
+        end
+    end
     for _, e in ipairs(HS.list) do
         local a = StaticFindObject(e.path)
         if a and a:IsValid() and a:GetAddress() == e.addr then
@@ -642,6 +726,11 @@ function F.hand_tokens()
             -- and "not holding" - the friend saw it resting on the launcher). AWiredHand: no params (PDB)
             if far or a:IsShootingForward() or a:IsHolding() or a:IsGrabbingSomething() or a:IsMoving() then
                 out = out .. (" %s=%.0f,%.0f,%.0f"):format(e.side, l.X, l.Y, l.Z)
+                -- 1.8.7: power flows through this cable (hand on a power source: the game draws a glowing beam) -
+                -- APoweredWireGun::IsReceivingPower() (no params, PDB; checked live: true while holding the source)
+                local g = e.gpath and StaticFindObject(e.gpath)
+                if g and g:IsValid() and g:IsReceivingPower() == true then out = out .. (" %sE=1"):format(e.side) end
+                if e.side == bat_side then out = out .. (" %sB=1"):format(e.side) end
                 local okc, cs = pcall(F.wire_corners, e, a, l)
                 if okc and cs then out = out .. (" %sP=%s"):format(e.side, cs) end
             end

@@ -9,8 +9,8 @@ It's free to play, with no account needed. You just need the launcher.
 
 ## Download
 
-Download the latest **[`PoppyCoop_Launcher_1.8.6.zip`](Upload%20to%20GitHub%20-%201.8.6/PoppyCoop_Launcher_1.8.6.zip)**
-(folder `Upload to GitHub - 1.8.6`, or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
+Download the latest **[`PoppyCoop_Launcher_1.8.7.zip`](Upload%20to%20GitHub%20-%201.8.7/PoppyCoop_Launcher_1.8.7.zip)**
+(folder `Upload to GitHub - 1.8.7`, or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
 
 Windows may show "Windows protected your PC" because the launcher isn't signed:
 click **More info → Run anyway**. The same exe also runs on Linux / Steam Deck through Proton.
@@ -114,6 +114,16 @@ puzzle steps, inventory, item pickups, moving parts with sane values). Anything 
 - Rule of thumb: no engine errors in normal play. Each error leaks memory in UE4SS 3.0.1 and eventually crashes the game.
 
 ## Changelog
+
+### 1.8.7
+- **Chapter 3: much less delay** - levers, doors, poles and puzzles reach your friend in well under a second (was up to 2-5 s).
+- **Chapter 3: hands no longer swapped** - your friend sees the hand you really shot (left / right).
+- **Chapter 3: power beam** - a hand on a power source shows the glowing beam to your friend (was a thin black cable).
+- **Chapter 3: the hanging platform in the Intro** moves for everyone while you pull it.
+- **Chapter 3: Rocket Hand and Flare Hand** - when one of you takes the hand, the friend gets it too and the capsule is empty for everyone.
+- **Chapter 3: carrying a battery** - the friend's figure holds it with its hand instead of the hand sticking out of the battery.
+- **Chapter 3: no more doubled GrabPack hands** when joining (the upgrade was applied twice).
+- **Split screen: game windows start at their spot** - right size and place from the first frame, no more stretching afterwards (a player's game crashed while being stretched).
 
 ### 1.8.6
 - **Chapter 3: fixed a crash** when a puzzle step was shared (battery in a socket).
