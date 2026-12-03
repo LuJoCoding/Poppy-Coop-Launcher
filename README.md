@@ -9,8 +9,8 @@ It's free to play, with no account needed. You just need the launcher.
 
 ## Download
 
-Download the latest **[`PoppyCoop_Launcher_1.8.5.zip`](Upload%20to%20GitHub%20-%201.8.5/PoppyCoop_Launcher_1.8.5.zip)**
-(folder `Upload to GitHub - 1.8.5`, or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
+Download the latest **[`PoppyCoop_Launcher_1.8.6.zip`](Upload%20to%20GitHub%20-%201.8.6/PoppyCoop_Launcher_1.8.6.zip)**
+(folder `Upload to GitHub - 1.8.6`, or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
 
 Windows may show "Windows protected your PC" because the launcher isn't signed:
 click **More info → Run anyway**. The same exe also runs on Linux / Steam Deck through Proton.
@@ -114,6 +114,17 @@ puzzle steps, inventory, item pickups, moving parts with sane values). Anything 
 - Rule of thumb: no engine errors in normal play. Each error leaks memory in UE4SS 3.0.1 and eventually crashes the game.
 
 ## Changelog
+
+### 1.8.6
+- **Chapter 3: fixed a crash** when a puzzle step was shared (battery in a socket).
+- **Chapter 3: doors open for your friend within about a second** (was up to 5 seconds).
+- **Chapter 3: power poles** - your friend sees you turn them, their aim laser, and that they light up with power.
+- **Chapter 3: batteries and everything you drag** (blocks, tables, barrels) move live for your friend and stay where you leave them.
+- **Chapter 3: draggable platforms** (rocket pad, rail platform) move for everyone while you pull them.
+- **Chapter 3: grab turrets, toy cars and pressure plates** are shared.
+- **Chapter 3: your cable around power poles is shown to your friend.**
+- **Chapters 1 + 2: power poles light up for your friend**, and your friend's cable glows green and wraps around them.
+- **Chapter 2: rising platforms, power gates and the charged green hand** are shared.
 
 ### 1.8.5
 - **Chapter 2: fixed crashes** - when dying and respawning, around Wack-A-Huggy and the train while areas load for your friend, and in the pause check.

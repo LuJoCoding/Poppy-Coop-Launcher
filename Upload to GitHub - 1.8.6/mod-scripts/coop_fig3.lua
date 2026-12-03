@@ -127,6 +127,14 @@ local function tint(comp, rgb)
     end
 end
 
+F.CABLE_EXTRA = 5      -- extra cable pieces per hand (a cable with up to 5 corners)
+function F.ckey(h)
+    local c = h and h.corners
+    if not c or #c == 0 then return "" end
+    local t = {}
+    for _, v in ipairs(c) do t[#t + 1] = ("%d,%d,%d"):format(v[1], v[2], v[3]) end
+    return "|" .. table.concat(t, ";")
+end
 local function spawn_sm(world, mesh, x, y, z, rgb, noshadow)
     local cls = obj(A.sma)
     if not cls then return nil end
@@ -267,6 +275,11 @@ function F.spawn(st)
     for _, n in ipairs({ "cableL", "cableR" }) do
         local a = get(p, n)
         if a then a:SetActorHiddenInGame(true) end
+        -- 1.8.5: more cable pieces for a cable bent at power poles / hand launchers (the friend's corners)
+        for i = 1, F.CABLE_EXTRA do
+            local seg = spawn_sm(world, mesh.c, x, y, z, COL.cable, true)
+            if seg then seg:SetActorHiddenInGame(true); add(p, n .. i, seg) end
+        end
     end
     for _, side in ipairs({ "L", "R" }) do
         -- forearm with the launcher: the GrabPack mesh of the player's own pawn (front = -X, grip down), or a tube
@@ -346,7 +359,7 @@ function F.update(p, st, c, dt, crouch, dead, swing, bob, amount)
     local key = ("%.1f %.1f %.1f %.1f %.2f %.2f %.2f %.1f %s %s %.3f %.3f %s %s %s %s"):format(c.x, c.y, c.z, c.yaw, swing, bob,
         p.air or 0, p.aim or 0, tostring(crouch), tostring(dead), ext.L, ext.R,
         hand.L and ("%.0f,%.0f,%.0f"):format(hand.L.x, hand.L.y, hand.L.z) or "-", hand.R and ("%.0f,%.0f,%.0f"):format(hand.R.x, hand.R.y, hand.R.z) or "-",
-        T.hand .. T.wrist .. T.uarm, tostring(f.hand_tries))
+        T.hand .. T.wrist .. T.uarm .. F.ckey(hand.L) .. F.ckey(hand.R), tostring(f.hand_tries))
     if key == f.key then return false end
     f.key = key
     local cy, sy = cos(rad(c.yaw)), sin(rad(c.yaw))
@@ -485,12 +498,31 @@ function F.update(p, st, c, dt, crouch, dead, swing, bob, amount)
             if cab then
                 local out = e > 0.03 and tg ~= nil and not dead
                 if out ~= (f.cable[side] or false) then f.cable[side] = out; cab:SetActorHiddenInGame(not out) end
+                -- 1.8.5: the cable over the friend's corners (power poles, hand launchers): launcher -> corners -> hand
+                local path = {}
                 if out then
                     local gfx, gfy, gfz = W(ex + dx * FARM, ey, ez + dz * FARM)
-                    local cx, cy2, cz, len = norm(hx2 - gfx, hy2 - gfy, hz2 - gfz)
-                    local Xx2, Xy2, Xz2 = norm(Ry * cz, -Rx * cz, Rx * cy2 - Ry * cx)
-                    place(cab, (gfx + hx2) / 2, (gfy + hy2) / 2, (gfz + hz2) / 2, rot_xz(Xx2, Xy2, Xz2, cx, cy2, cz))
-                    scale(f, "cable" .. side, cab, T.cable / 100, T.cable / 100, math.max(0.01, len / 100))
+                    path[1] = { gfx, gfy, gfz }
+                    if e > 0.9 and tg.corners then
+                        for i, cp in ipairs(tg.corners) do if i <= F.CABLE_EXTRA then path[#path + 1] = cp end end
+                    end
+                    path[#path + 1] = { hx2, hy2, hz2 }
+                end
+                for i = 0, F.CABLE_EXTRA do
+                    local name = i == 0 and ("cable" .. side) or ("cable" .. side .. i)
+                    local sa = i == 0 and cab or get(p, name)
+                    local P0, P1 = path[i + 1], path[i + 2]
+                    if sa then
+                        local show = P0 ~= nil and P1 ~= nil
+                        local key2 = name .. "h"
+                        if i > 0 and (f.cable[key2] or false) ~= show then f.cable[key2] = show; sa:SetActorHiddenInGame(not show) end
+                        if show then
+                            local cx, cy2, cz, len = norm(P1[1] - P0[1], P1[2] - P0[2], P1[3] - P0[3])
+                            local Xx2, Xy2, Xz2 = norm(Ry * cz, -Rx * cz, Rx * cy2 - Ry * cx)
+                            place(sa, (P0[1] + P1[1]) / 2, (P0[2] + P1[2]) / 2, (P0[3] + P1[3]) / 2, rot_xz(Xx2, Xy2, Xz2, cx, cy2, cz))
+                            scale(f, name, sa, T.cable / 100, T.cable / 100, math.max(0.01, len / 100))
+                        end
+                    end
                 end
             end
         end
@@ -538,6 +570,59 @@ local function scan_hands(pawn)
             .. (HS.list[2] and (" " .. HS.list[2].side .. "=" .. ("%.0f"):format(HS.list[2].lat)) or "")) or "rejected")
     end
 end
+-- 1.8.5: the corners of our cable (bent at power poles / hand launchers): the wire gun of that hand
+-- (AWireGunPrototype::GetHand(), PDB) owns a SplineComponent while the hand is out (none while resting - checked
+-- live); its points (USplineComponent::GetNumberOfSplinePoints / GetLocationAtSplinePoint(i, 1=world), PDB)
+-- without the two ends go out as " LP=x,y,z;..." (main.lua parses them into the friends' hand.corners)
+local WS = {}
+F.WS = WS
+function F.wire_corners(e, a, l)
+    local t = P.game_time()
+    local w = WS[e.side] or {}
+    WS[e.side] = w
+    local sp = w.spath and StaticFindObject(w.spath)
+    if not (sp and sp:IsValid() and sp:GetAddress() == w.saddr) then
+        sp = nil
+        if t < (w.next or 0) then return nil end
+        w.next = t + 3                                        -- (a full spline search is costly: rarely - review)
+        if not w.gaddr then                                   -- this hand's gun (once per world)
+            local ha = a:GetAddress()
+            for _, g in ipairs(FindAllOf("WireGunPrototype") or {}) do
+                if g:IsValid() then
+                    local h = g:GetHand()
+                    if h and h:IsValid() and h:GetAddress() == ha then w.gaddr = g:GetAddress(); break end
+                end
+            end
+            if not w.gaddr then return nil end
+        end
+        for _, c in ipairs(FindAllOf("SplineComponent") or {}) do
+            if c:IsValid() then
+                local o = c:GetOwner()
+                if o and o:IsValid() and o:GetAddress() == w.gaddr then
+                    w.spath, w.saddr, sp = fullpath(c), c:GetAddress(), c
+                    break
+                end
+            end
+        end
+        if not sp then return nil end
+    end
+    local n = sp:GetNumberOfSplinePoints()
+    if not n or n < 3 or n > F.CABLE_EXTRA + 2 + 8 then return nil end   -- (more bends than we can draw: straight)
+    local pts = {}
+    for i = 0, n - 1 do local v = sp:GetLocationAtSplinePoint(i, 1); pts[#pts + 1] = { v.X, v.Y, v.Z } end
+    local first, last = pts[1], pts[#pts]
+    local function d2(p) return (p[1] - l.X) ^ 2 + (p[2] - l.Y) ^ 2 + (p[3] - l.Z) ^ 2 end
+    if d2(first) < d2(last) then                              -- (launcher first, hand last)
+        local r = {}
+        for i = #pts, 1, -1 do r[#r + 1] = pts[i] end
+        pts = r
+    end
+    local out = {}
+    for i = 2, #pts - 1 do
+        if #out < F.CABLE_EXTRA then out[#out + 1] = ("%.0f,%.0f,%.0f"):format(pts[i][1], pts[i][2], pts[i][3]) end
+    end
+    return #out > 0 and table.concat(out, ";") or nil
+end
 function F.hand_tokens()
     local pawn = Game.pawn
     if not valid(pawn) or Game.dead then return "" end
@@ -553,8 +638,12 @@ function F.hand_tokens()
             local l = a:K2_GetActorLocation()
             local dx, dy, dz = l.X - pl.X, l.Y - pl.Y, l.Z - pl.Z
             local far = dx * dx + dy * dy + dz * dz > 110 * 110
-            if far or a:IsShootingForward() or a:IsHolding() then
+            -- 1.8.5: also while it grabs something / moves (a hand plugged into a power pole entrance is close
+            -- and "not holding" - the friend saw it resting on the launcher). AWiredHand: no params (PDB)
+            if far or a:IsShootingForward() or a:IsHolding() or a:IsGrabbingSomething() or a:IsMoving() then
                 out = out .. (" %s=%.0f,%.0f,%.0f"):format(e.side, l.X, l.Y, l.Z)
+                local okc, cs = pcall(F.wire_corners, e, a, l)
+                if okc and cs then out = out .. (" %sP=%s"):format(e.side, cs) end
             end
         else
             HS.list = nil                                        -- gone (new world): find them again
@@ -567,7 +656,7 @@ end
 if F.on and not P.Fig3_hooked then                -- (once: a reloaded file (dev) keeps the same handlers)
     P.Fig3_hooked = true
     table.insert(P.Handlers.state, function() local f = P.Fig3; return f and f.on and f.hand_tokens() or "" end)
-    table.insert(P.Handlers.unload, function() local f = P.Fig3; if f and f.HS then f.HS.list, f.HS.tries, f.HS.next = nil, 0, 0 end end)
+    table.insert(P.Handlers.unload, function() local f = P.Fig3; if f and f.HS then f.HS.list, f.HS.tries, f.HS.next = nil, 0, 0 end; if f and f.WS then for k in pairs(f.WS) do f.WS[k] = nil end end end)
 end
 
 log("Chapter 3 figure: %s", F.on and "on" or "off (config ch3_figure=false)")

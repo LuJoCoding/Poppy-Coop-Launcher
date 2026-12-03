@@ -311,6 +311,58 @@ end
 -- 1.8.4: native open for every door that moves through a SimulatedTransform component:
 -- USimulatedTransformComponent::StartMovement(EMovementDirection, bool bForceMovement) - 2 params (PDB);
 -- tested 2026-12-01 on the Intro pull door: direction 0 = open (moved up 200), 1 = closed again
+-- power poles: PoleRotatorComp is a USimulatedTransformComponent (checked live: K2_GetComponentRotation / IsMoving);
+-- AEnhancedElectricalPole::RotatePole(bool bPositiveForce) turns it one step (live: true = yaw -45 in the Intro)
+function DoorCls.adiff(a, b) return (a - b + 540) % 360 - 180 end
+-- powered: the pole's own OnPoweredBegin / OnPoweredEnd (no params, PDB) are hooked once per class; the hook only
+-- records the state by address (tested 2026-12-02: OnPoweredBegin() on a pole = its powered glow)
+DoorCls.pole_pw, DoorCls.pole_hooked = {}, {}
+function DoorCls.pole_hook(a)
+    local cls = a:GetClass()
+    local full = cls and cls:GetFullName()
+    local cpath = full and full:match("^%S+ (.+)$")
+    local caddr = cls and cls:GetAddress()
+    if not cpath or DoorCls.pole_hooked[cpath] == caddr then return end
+    DoorCls.pole_hooked[cpath] = caddr
+    for _, ev in ipairs({ "OnPoweredBegin", "OnPoweredEnd" }) do
+        local on = ev == "OnPoweredBegin"
+        pcall(RegisterHook, cpath .. ":" .. ev, function(ctx)
+            pcall(function() DoorCls.pole_pw[ctx:get():GetAddress()] = on end)   -- (guarded: never raise in a hook)
+        end)
+    end
+end
+function DoorCls.pole_read(a)
+    local c = a.PoleRotatorComp
+    if not valid(c) then return nil end
+    local r = c:K2_GetComponentRotation()
+    if not r then return nil end
+    DoorCls.pole_hook(a)
+    return { yaw = math.floor(r.Yaw + 0.5) % 360, mv = c:IsMoving() == true, hh = a:IsAnyHandAttachedToHandles() == true,
+             pw = DoorCls.pole_pw[a:GetAddress()] == true }
+end
+function DoorCls.pole_step(o, cur, t)
+    if cur.mv or cur.hh or t < (o.o_next or 0) then return end
+    if o.o_last then                                   -- what did the last step do? (sign learned once)
+        local moved = DoorCls.adiff(cur.yaw, o.o_last.yaw)
+        if math.abs(moved) < 2 then o.o_dead = (o.o_dead or 0) + 1
+        elseif o.flip == nil then o.flip = (moved > 0) == o.o_last.pos end   -- (true turned it UP: inverted pole)
+        o.o_last = nil
+    end
+    local d = DoorCls.adiff(o.o_goal, cur.yaw)
+    if math.abs(d) < 10 then log("ch3: pole %s at the friend's angle %d", o.id, cur.yaw); o.o_goal = nil; return end
+    if (o.o_tries or 0) >= 12 or (o.o_dead or 0) >= 3 then
+        log("ch3: pole %s does not turn - given up", o.id)
+        o.o_goal, o.yaw_ignore, o.yaw_stuck = nil, Ledger["O " .. o.id], cur.yaw   -- (no sending ours back over theirs)
+        return
+    end
+    local a = DoorCls.fresh(o)                         -- (fresh is defined further down: through DoorCls)
+    if not a then return end
+    local pos = d < 0                                  -- (live: true turns it to a smaller yaw)
+    if o.flip then pos = not pos end
+    o.o_last, o.o_tries, o.o_next, o.o_quiet = { yaw = cur.yaw, pos = pos }, (o.o_tries or 0) + 1, t + 0.8, t + 4
+    a:RotatePole(pos)
+    stats.applied = stats.applied + 1
+end
 function DoorCls.sim_start(name)                  -- (in DoorCls: the main chunk is at the 200-locals limit)
     return function(a)
         local c = a[name]
@@ -351,10 +403,10 @@ local MOVERS = {
     -- SimulatedInteractable (not Hand): Activate is native and not callable; its BP_HeavyLever_C IS synced as U.
     -- Read only (log + popup), no apply.
     { cls = "BP_HeavyGate_C", maps = { M_PLH }, read = function(o, a) return a.bFullyOpen == true end },
-    -- SetObjectState(1) VERIFIED to set Finished, but the car does NOT move - and a Finished car might refuse to
-    -- drive for that player later: experimental
-    { cls = "BP_Car_C", maps = { M_HSH }, read = function(o, a) return a.Finished == true end,
-      open = function(a) a:SetObjectState(1) end },
+    -- 1.8.5: StartDrive() (BP event, no params) VERIFIED live 2026-12-03: the car winds up, drives its route and ends
+    -- Finished=true / ObjectState=1 like a player's pull (SetObjectState(1) only set the flag, the car stayed)
+    { cls = "BP_Car_C", maps = { M_HSH }, verified = true, read = function(o, a) return a.Finished == true end,
+      open = function(a) if a.Finished ~= true then a:StartDrive() end end },
 }
 -- rides (WALK.md item 4): where the ride is (actor or a component) - a start is it moving after standing still.
 -- ev = the start event (BP, UNVERIFIED arity) for sync_rides_exp ("ride along": only when we stand on/at ours)
@@ -403,7 +455,24 @@ local KINDS = {
     { cls = "CheckpointTrigger", k = "cp" },
     -- 1.8.4: batteries lying somewhere (where they came to rest: Y) and green receivers powered by the green hand (W)
     { cls = "BP_PickUpBattery_C", k = "batt" },
+    -- 1.8.5: other things players carry / drag around in puzzles: same rest-position + carried sync as batteries
+    -- (all HandInteractable: IsAttachedToHand; K2_SetActorLocation(AndRotation) like the batteries)
+    -- (only HandInteractable classes - IsAttachedToHand checked in a live dump 2026-12-02)
+    { cls = "BP_PickUp_C", k = "batt" }, { cls = "BP_Power_Cube_C", k = "batt" }, { cls = "BP_GeneratorPlug_C", k = "batt" },
+    -- grab turrets (HSH, Bridge, Office): a pawn the player gets into; aim + its hand are shown to the friends
+    { cls = "GrabTurret", k = "turret" },
+    -- 1.8.5: GPZ rocket pad, pulled along 2 rails: its HorizontalDistance / VerticalDistance (its tick places the
+    -- platform from them - setting the platform itself snaps back; checked live 2026-12-03)
+    { cls = "BP_DraggableRocketPad_C", k = "slide" },
+    -- 1.8.6: HSH rail platform (pulled along its spline, slides back when let go): its timeline position, set with
+    -- UTimelineComponent::SetPlaybackPosition(pos, fire events, fire update) - moves it, checked live 2026-12-03
+    { cls = "BP_PuzzlePlatform_C", k = "slide" },
+    -- 1.8.6: everything players drag with the hand (BP_Pull_C: blocks to climb on, tables, cabinets, barrels -
+    -- HandInteractable, FindAllOf includes the subclasses): like batteries (dragged live BT, rest Y)
+    { cls = "BP_Pull_C", k = "batt" },
     { cls = "BP_GreenReceiverBasic_C", k = "green" },
+    -- 1.8.5: power poles (rotate to aim the laser): their angle (O)
+    { cls = "EnhancedElectricalPole", k = "pole" },
 }
 for _, r in ipairs(MOVERS) do KINDS[#KINDS + 1] = { cls = r.cls, k = "mov", maps = set_of(r.maps), rec = r } end
 for _, r in ipairs(RIDES) do KINDS[#KINDS + 1] = { cls = r.cls, k = "ride", maps = set_of(r.maps), rec = r } end
@@ -418,9 +487,12 @@ local FIELDS = {
     M = { k = "mov", f = "op", want = true },
     Y = { k = "batt", f = "pos" },          -- "Y x,y,z <id>": where that battery came to rest
     W = { k = "green", f = "act" },         -- "W n,secs <id>": the n-th time it got green power, for secs
+    O = { k = "pole", f = "yaw" },          -- "O <yaw> <id>": the pole's angle (whole degrees)
+    H = { k = "slide", f = "pos" },         -- "H h,v <id>": where a rail-pulled part came to rest (rail distances)
+    Z = { k = "pole", f = "pw" },           -- "Z 1|0 <id>": the pole carries power (its glow; OnPoweredBegin/End)
 }
 local KEYS_OF = { sim = { "U", "K" }, lever = { "L" }, scan = { "P", "Q" }, recv = { "R" }, mov = { "M" }, ride = {},
-    batt = { "Y" }, green = { "W" } }
+    batt = { "Y" }, green = { "W" }, pole = { "O", "Z" }, turret = {}, slide = { "H" } }
 local function scan_handler() local d = LSD[Game.map]; return d and d.scan end
 -- (also what is SENT: a kind the friends don't apply by default isn't sent either - REVIEW2 M1 / LOW)
 local function field_on(kind)
@@ -477,6 +549,7 @@ local function fresh(o)
     return a
 end
 local function still(o) return fresh(o) ~= nil end
+DoorCls.fresh = fresh
 local function loc_of(a)
     local l = try(function() return a:K2_GetActorLocation() end)
     if not l then return nil end
@@ -496,7 +569,19 @@ local function read_state(o)
     elseif o.k == "batt" then
         local l = a:K2_GetActorLocation()               -- AActor::K2_GetActorLocation() (no params)
         if not l then return nil end
-        return { pos = { X = l.X, Y = l.Y, Z = l.Z }, held = a:IsAttachedToHand() == true }   -- AHandInteractable::IsAttachedToHand()
+        local r = a:K2_GetActorRotation()               -- AActor::K2_GetActorRotation() (no params)
+        return { pos = { X = l.X, Y = l.Y, Z = l.Z }, rot = r and { r.Pitch, r.Yaw, r.Roll },
+                 held = a:IsAttachedToHand() == true or now() < (o.carry_until or 0) }
+    elseif o.k == "pole" then return DoorCls.pole_read(a)
+    elseif o.k == "slide" then
+        if o.cls == "BP_PuzzlePlatform_C" then
+            local t = a.Timeline
+            if not valid(t) then return nil end
+            local pos = t:GetPlaybackPosition()
+            return type(pos) == "number" and { pos = { X = pos * 1000, Y = 0, Z = 0 } } or nil
+        end
+        local h, v = a.HorizontalDistance, a.VerticalDistance
+        return type(h) == "number" and type(v) == "number" and { pos = { X = h, Y = v, Z = 0 } } or nil
     elseif o.k == "green" then
         local c = a.GreenPowerReceiver                  -- its UGreenPowerReceiverComponent
         if not valid(c) then return nil end
@@ -576,16 +661,52 @@ local function apply_obj(o, kind, first)
         log("ch3: friend's lever %s -> %s (%s)", o.id, want and "up" or "down", first and "first sight" or "live")
         return
     end
-    if kind == "Y" then
-        -- our copy of that battery to where the friend's came to rest (not while we carry it, not if it is there)
-        local x, y, z = tostring(v):match("^(%-?[%d.]+),(%-?[%d.]+),(%-?[%d.]+)$")
-        if not x or o.seen.held or now() - (o.y_sent_at or -100) < 3 then return end   -- (both at once: ours stays)
-        local to = { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) }
-        if o.seen.pos and dist(o.seen.pos, to) < 150 then return end
+    if kind == "Z" then
+        local want = v == "1"
+        if o.seen.pw == want or o.z_done == v then return end
         local a = fresh(o)
         if not a then return end
-        a:K2_SetActorLocation(to, false, {}, true)            -- AActor::K2_SetActorLocation(loc, sweep, hit, teleport)
-        o.seen.pos, o.home = to, to
+        o.z_done, o.z_quiet = v, now() + 4
+        if want then a:OnPoweredBegin() else a:OnPoweredEnd() end          -- (no params, PDB)
+        log("ch3: friend's pole %s power %s", o.id, want and "on" or "off")
+        return
+    end
+    if kind == "H" then
+        local x, y = tostring(v):match("^(%-?%d+),(%-?%d+)$")
+        if not x then return end
+        local to = { X = tonumber(x), Y = tonumber(y), Z = 0 }
+        if o.seen.pos and dist(o.seen.pos, to) < 20 then return end
+        local a = fresh(o)
+        if not a then return end
+        o.h_quiet, o.home, o.h_last = now() + 3, to, to
+        if o.cls == "BP_PuzzlePlatform_C" then
+            local t = a.Timeline
+            if valid(t) then t:SetPlaybackPosition(math.max(0, to.X / 1000), true, true) end
+        else
+            a.HorizontalDistance, a.VerticalDistance = to.X, to.Y
+        end
+        stats.applied = stats.applied + 1
+        if now() >= (o.h_log or 0) then o.h_log = now() + 5; log("ch3: friend's %s moved here", o.id) end   -- (live: many)
+        return
+    end
+    if kind == "O" then
+        local w = tonumber(v)
+        if w and math.abs(DoorCls.adiff(w, o.seen.yaw)) >= 10 then o.o_goal, o.o_tries, o.o_dead = w, 0, 0 end
+        return
+    end
+    if kind == "Y" then
+        -- our copy of that battery to where the friend's came to rest (not while we carry it, not if it is there)
+        -- "x,y,z" (1.8.4) or "x,y,z,pitch,yaw,roll" (1.8.5: the exact transform, sent the moment it was let go)
+        local x, y, z, rp, ry, rr = tostring(v):match("^(%-?[%d.]+),(%-?[%d.]+),(%-?[%d.]+),?(%-?[%d.]*),?(%-?[%d.]*),?(%-?[%d.]*)$")
+        if not x or o.seen.held or now() - (o.y_sent_at or -100) < 3 then return end   -- (both at once: ours stays)
+        local to = { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) }
+        local rot = tonumber(ry) and { Pitch = tonumber(rp) or 0, Yaw = tonumber(ry), Roll = tonumber(rr) or 0 }
+        if o.seen.pos and dist(o.seen.pos, to) < 3 and not rot then return end
+        local a = fresh(o)
+        if not a then return end
+        if rot then a:K2_SetActorLocationAndRotation(to, rot, false, {}, true)
+        else a:K2_SetActorLocation(to, false, {}, true) end   -- AActor::K2_SetActorLocation(loc, sweep, hit, teleport)
+        o.seen.pos, o.home, o.y_applied = to, to, now()
         stats.applied = stats.applied + 1
         log("ch3: friend's battery %s moved here (%s)", o.id, first and "first sight" or "live")
         return
@@ -693,7 +814,7 @@ local function detect(o, cur)
         if o.toggle then
             -- a door changed here: its state differs from the team's -> the next value (odd = open)
             local L = tonumber(Ledger["U " .. o.id]) or 0
-            if cur.u ~= s.u and cur.u % 2 ~= L % 2 then send("U " .. o.id, L + 1) end
+            if cur.u ~= s.u and cur.u % 2 ~= L % 2 then send("U " .. o.id, L + 1); stats.urgent = true end   -- (1.8.5: out now)
         elseif cur.u > s.u and cur.u > (tonumber(Ledger["U " .. o.id]) or -1) and cur.u > (o.want_u or -1) then send("U " .. o.id, cur.u) end
         if s.lk and not cur.lk and Ledger["K " .. o.id] ~= "1" then send("K " .. o.id, "1") end
         return
@@ -723,15 +844,52 @@ local function detect(o, cur)
     if o.k == "batt" then
         o.home = o.home or s.pos
         if not field_on("Y") then return end
+        if now() < (o.bt_until or 0) then o.home = cur.pos; return end   -- (a friend carries it: theirs, not news)
+        -- 1.8.5: let go of (put into a socket / dropped): the exact transform goes out NOW
+        if s.held and not cur.held then
+            local r = cur.rot or { 0, 0, 0 }
+            send("Y " .. o.id, ("%.0f,%.0f,%.0f,%.0f,%.0f,%.0f"):format(cur.pos.X, cur.pos.Y, cur.pos.Z, r[1], r[2], r[3]))
+            o.y_sent_at, o.home, stats.urgent = now(), cur.pos, true
+            log("ch3: battery %s let go here", o.id)
+            return
+        end
         -- came to rest somewhere new (not in a hand, not moving any more): tell the friends
         if not cur.held and s.pos and dist(cur.pos, s.pos) < 5 then
             local x, y, z = tostring(Ledger["Y " .. o.id] or ""):match("^(%-?[%d.]+),(%-?[%d.]+),(%-?[%d.]+)$")
             local ref = x and { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) } or o.home
-            if ref and dist(cur.pos, ref) > 150 then
+            -- (dragged blocks: every 40 cm counts - a block pulled a little to climb on must stand there for all)
+            if ref and dist(cur.pos, ref) > (o.cls == "BP_Pull_C" and 40 or 150) then
                 send("Y " .. o.id, ("%.0f,%.0f,%.0f"):format(cur.pos.X, cur.pos.Y, cur.pos.Z))
                 o.y_sent_at = now()
                 o.home = cur.pos
                 log("ch3: battery %s put down here", o.id)
+            end
+        end
+        return
+    end
+    if o.k == "slide" then
+        o.home = o.home or s.pos
+        if field_on("H") and now() >= (o.h_quiet or 0) and s.pos and dist(cur.pos, s.pos) < 3 and dist(cur.pos, o.home) > 30 then
+            send("H " .. o.id, ("%.0f,%.0f"):format(cur.pos.X, cur.pos.Y))
+            o.home, stats.urgent = cur.pos, true
+            log("ch3: %s moved here", o.id)
+        end
+        return
+    end
+    if o.k == "pole" then
+        if cur.pw ~= s.pw and now() >= (o.z_quiet or 0) and field_on("Z") then
+            local v = cur.pw and "1" or "0"
+            if Ledger["Z " .. o.id] ~= v then send("Z " .. o.id, v); o.z_done = v; stats.urgent = true; log("ch3: pole %s power %s here", o.id, v) end
+        end
+        o.yaw0 = o.yaw0 or s.yaw
+        if field_on("O") and not cur.mv and not o.o_goal and now() >= (o.o_quiet or 0) then
+            local ref = tonumber(Ledger["O " .. o.id]) or o.yaw0
+            -- (after a give-up: not while it still stands where it got stuck and the friend's value is unchanged)
+            local stuck = o.yaw_ignore and o.yaw_ignore == Ledger["O " .. o.id] and o.yaw_stuck
+                and math.abs(DoorCls.adiff(cur.yaw, o.yaw_stuck)) < 10
+            if ref and not stuck and math.abs(DoorCls.adiff(cur.yaw, ref)) >= 10 then
+                send("O " .. o.id, cur.yaw); stats.urgent = true
+                log("ch3: pole %s turned here -> %d", o.id, cur.yaw)
             end
         end
         return
@@ -882,7 +1040,7 @@ local function scan_step()
                 found[id] = true
                 local o = Objs[id]
                 if not o or o.addr ~= addr or o.cls ~= kind.cls then
-                    o = { a = a, k = kind.k, cls = kind.cls, rec = kind.rec, id = id, name = id:match(":(.+)$"), path = PathOf[id], addr = addr, done = {} }
+                    o = { a = a, k = kind.k, cls = kind.cls, rec = kind.rec, comp = kind.comp, id = id, name = id:match(":(.+)$"), path = PathOf[id], addr = addr, done = {} }
                     if kind.k == "sim" then o.toggle = DoorCls.what(id) == "door" end
                     Objs[id] = o
                     if Slice.list and KEYS_OF[kind.k] then Slice.list[#Slice.list + 1] = id end   -- read in this pass
@@ -1227,9 +1385,11 @@ end
 -- <map>:<handler>") and the friends call the same handler on their level script - their game then does the
 -- puzzle's result itself (tested 2026-12-02: Intro "On Powered" handler called with no params -> all 4
 -- turnstiles on). Only handlers that got 0 params here are called (a wrong param count aborts the callback).
-LS.B = { hooked = {}, arity = {}, applying = false, done = {}, pend = {}, world = nil }
+LS.B = { hooked = {}, arity = {}, applying = false, done = {}, pend = {}, world = nil, quiet = {} }
 LS.B_WANT = { "On Powered__", "OnReceive__", "GreenReceiverActivated__", "Hand Scanner Pressed", "OnButtonPressed_Event",
-    "On Power Finished__" }   -- (not levers / buttons: FlipUp / AttemptActivate on the friend run their handlers already)
+    "On Power Finished__",
+    -- 1.8.5: Playhouse pressure plates (a friend standing on one counts here too), GPZ generator story steps
+    "PlateActivated__", "PlateDeactivated__", "On Generator Overcharged__", "Gas Transformed__" }   -- (not levers / buttons: FlipUp / AttemptActivate on the friend run their handlers already)
 function LS.b_wanted(fn)
     if Game.map == M_FIN then return false end                          -- (the boss fight runs per player)
     if Game.map == M_OFF and fn:find("OnReceive__", 1, true) then return false end   -- (Office: batteries go in and out)
@@ -1249,19 +1409,43 @@ function LS.b_hook(a)
     for _, fn in ipairs(names) do
         if LS.b_wanted(fn) then
             local map = Game.map
+            local nargs_fn = function(...) return select("#", ...) end
             local ok = pcall(RegisterHook, cpath .. ":" .. fn, function(ctx, ...)
-                B.arity[fn] = select("#", ...)
-                if B.applying or Game.map ~= map then return end
-                local key = "B " .. map .. ":" .. fn
-                local cnt = (tonumber(tostring(Ledger[key] or ""):match("^(%d+)")) or 0) + 1
-                B.done[key] = cnt
-                send(key, ("%d,%d"):format(cnt, B.arity[fn]))
-                log("ch3: level script event here: %s (%d params)", fn, B.arity[fn])
+                -- 1.8.5: fully guarded - an error raised in a hook becomes a C++ exception through ProcessEvent
+                -- (player crash 0xe06d7363 in 1.8.4). Quiet window: the hook of a handler WE called (or one that
+                -- just ran) can fire after our call returned - that echoed the event back and forth.
+                local n = nargs_fn(...)
+                pcall(function()
+                    B.arity[fn] = n
+                    local t = now()
+                    if B.applying or Game.map ~= map or t < (B.quiet[fn] or 0) then return end
+                    B.quiet[fn] = t + 3
+                    local key = "B " .. map .. ":" .. fn
+                    local cnt = (tonumber(tostring(Ledger[key] or ""):match("^(%d+)")) or 0) + 1
+                    B.done[key] = cnt
+                    send(key, ("%d,%d"):format(cnt, n))
+                    log("ch3: level script event here: %s (%d params)", fn, n)
+                end)
             end)
             if ok then n = n + 1 end
         end
     end
     log("ch3: level script events hooked in %s: %d", tostring(Game.map), n)
+end
+-- 1.8.5: pressure plates are "someone stands on it NOW": never replayed when arriving in the area, and not when
+-- OUR plate already is in that state (we stand on it: their "left it" must not release it under us)
+function LS.b_skip(fn, arrive)
+    local plate, on = fn:match("(Blockout_PressurePlate_BP_C_%d+)_K2Node_%w+_%d+_Plate(%a+)__")
+    if not plate then return nil end
+    if arrive then return "only live" end
+    local mine
+    for _, x in ipairs(FindAllOf("Blockout_PressurePlate_BP_C") or {}) do
+        if valid(x) and x:GetFName():ToString() == plate then mine = x end
+    end
+    -- (our plate pressed for real = our level script already got "Activated", and "Deactivated" would release it
+    -- under our feet. ActivatePlate? is only OUR plate: the friend's events don't change it)
+    if mine and (mine["ActivatePlate?"] == true or (tonumber(mine.OverlappingCounter) or 0) > 0) then return "we stand on it" end
+    return nil
 end
 function LS.b_apply(a)
     local B = LS.B
@@ -1269,7 +1453,10 @@ function LS.b_apply(a)
     if B.world ~= LS.addr then                                          -- arrived in this area: the team's events
         B.world = LS.addr
         for key in pairs(Ledger) do if key:sub(1, 2) == "B " then B.pend[key] = true end end
+        B.arrive = true
     end
+    local arrive = B.arrive
+    B.arrive = nil
     for key in pairs(B.pend) do
         B.pend[key] = nil
         local map, fn = key:match("^B ([^:]+):(.+)$")
@@ -1277,7 +1464,11 @@ function LS.b_apply(a)
         n, ar = tonumber(n), tonumber(ar)
         if map == Game.map and n and n > (B.done[key] or 0) then
             B.done[key] = n
-            if ar == 0 and try(function() return a[fn] end) then
+            local skip = LS.b_skip(fn, arrive)
+            if skip then
+                log("ch3: friend's level script event %s skipped (%s)", fn, skip)
+            elseif ar == 0 and try(function() return a[fn] end) then
+                B.quiet[fn] = now() + 5                 -- (its hook may fire after the call: no echo)
                 B.applying = true
                 local ok = pcall(function() a[fn](a) end)
                 B.applying = false
@@ -1733,7 +1924,7 @@ local function receive(r)
     elseif kind == "V" then
         if r.live and val == "1" then ride_news(r.from, id) end   -- transient: never in the ledger
         return
-    elseif kind == "M" or kind == "L" then
+    elseif kind == "M" or kind == "L" or kind == "Z" then
         if val ~= "1" and val ~= "0" then return end
     elseif kind == "B" then
         if not val:match("^%d+,%d+$") or not id:find(":", 1, true) then return end
@@ -1758,6 +1949,11 @@ local function receive(r)
         W_NOT_LIVE = not r.live                         -- (global flag: no new local in this chunk)
         if o and o.seen then apply_obj(o, kind) end    -- not loaded yet: done when it is first seen
         W_NOT_LIVE = nil
+        -- 1.8.5: a friend's door opens here right away (not on the next read of its slice: up to 1 s later)
+        if kind == "U" and r.live and o and o.seen and o.k == "sim" and fresh(o) then
+            local u = tonumber(o.a.CurUses)
+            if u then retry_uses(o, { u = u }, now()) end
+        end
         return
     end
     if not handle(kind, val, id, r.live and r.from or nil) then Pending[#Pending + 1] = key end
@@ -1799,6 +1995,7 @@ local function read_one(id, t)
             apply_obj(o, "K")
         end
     end
+    if o.k == "pole" and o.o_goal then DoorCls.pole_step(o, cur, t) end
     if o.k == "sim" then retry_uses(o, cur, t)
     elseif o.k == "mov" and o.retry_at and t >= o.retry_at then
         -- applied 3 s ago: still closed -> the recipe's fallback once (Lockdown: SetObjectState(1), verified)
@@ -1881,6 +2078,7 @@ table.insert(P.Handlers.tick, function(dt, have)
     end
     if InHead > InTail and InTail > 0 then InHead, InTail = 1, 0 end   -- empty: the indices start over
     if Game.dead then return end
+    if opt("sync_activations") then pcall(DoorCls.bat_tick, dt); pcall(DoorCls.aim_tick) end   -- 1.8.5: batteries / pole aim of friends
     dt = dt or 0
     timer_scan, timer_poll, timer_obj = timer_scan + dt, timer_poll + dt, timer_obj + dt
     local step = ScanFast > 0 and SCAN_FAST or SCAN_STEP
@@ -1893,6 +2091,7 @@ table.insert(P.Handlers.tick, function(dt, have)
         if opt("sync_activations") then
             if P.crumb then P.crumb("ch3: objects") end
             read_slice(now())
+            if stats.urgent then stats.urgent = nil; flush() end   -- 1.8.5: a door opened here goes out at once
         end
     end
     if timer_poll >= POLL then timer_poll = 0; poll(now()) end
@@ -1919,6 +2118,10 @@ local function reset_world()
     for name, q in pairs(Used) do Had[name] = q end   -- (the first read adds what we really have)
     PawnLoc, PrevLoc = nil, nil
     if AreaTp then AreaTp.arrived = true end
+    -- 1.8.5 (review): a reloaded level script = fresh puzzle state -> the team's events again; lasers / pole power
+    -- by address belonged to the old actors
+    LS.B.done, LS.B.pend, LS.B.world = {}, {}, nil
+    DoorCls.aim.shown, DoorCls.pole_pw = {}, {}
 end
 table.insert(P.Handlers.restart, reset_world)
 table.insert(P.Handlers.unload, reset_world)
@@ -1930,6 +2133,195 @@ table.insert(P.Handlers.unload, reset_world)
 -- " B=<level:actor>,<height above it>" and the friend's game puts our figure that high above ITS piston
 -- (main.lua update_puppets via P.base_z). Only the height: the pistons only move up and down (both classes move
 -- their StaticMesh component - verified 2026-12-01, the player's BasedMovement base is that component).
+-- 1.8.5: a battery we carry is shown to the friends: " BT=x,y,z,pitch,yaw,roll,<id>" in our state line (20 Hz);
+-- their game moves ITS copy of that battery along (batteries lying around have no physics - checked live)
+table.insert(P.Handlers.state, function()
+    local out = ""
+    pcall(function()
+        -- (every carryable each time: carried() keeps each one's previous position; the attached one wins)
+        local best, bestv
+        for id, o in pairs(Objs) do
+            if o.k == "batt" then
+                local a = fresh(o)
+                local c = a and DoorCls.carried(o, a)
+                if c and (not best or c == "attached") then
+                    local l, r = a:K2_GetActorLocation(), a:K2_GetActorRotation()
+                    best, bestv = c, (" BT=%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%s"):format(l.X, l.Y, l.Z, r.Pitch, r.Yaw, r.Roll, id)
+                end
+            end
+        end
+        out = bestv or ""
+    end)
+    return out
+end)
+-- is this battery / carryable in OUR hand? IsAttachedToHand() read false in one live hold test (2026-12-02), so
+-- also: attached to a hand actor, or moving right next to us (nobody else moves our copy - the friend's copy only
+-- moves while THEY carry it: o.bt_until). Sets o.carry_until for the rest/release logic (read_one).
+function DoorCls.carried(o, a)
+    local t = now()
+    local l = a:K2_GetActorLocation()
+    local prev = o.bt_prev
+    o.bt_prev = l and { X = l.X, Y = l.Y, Z = l.Z }
+    local held = a:IsAttachedToHand() == true
+    if not held then
+        local par = a:GetAttachParentActor()                       -- AActor::GetAttachParentActor() (no params)
+        held = valid(par) and par:GetFName():ToString():find("Hand", 1, true) ~= nil
+    end
+    local attached = held
+    if not held and l and prev and t >= (o.bt_until or 0) and t - (o.y_applied or -100) > 1.5
+       and PawnLoc and dist(l, PawnLoc) < 350 then
+        held = dist(l, prev) > 2 and t < (o.carry_until or 0) + 0.6 or dist(l, prev) > 6
+    end
+    if held then o.carry_until = t + 0.6 end
+    return held and (attached and "attached" or "moving") or false
+end
+-- 1.8.5: the aim laser of a power pole a friend turns: while their hand is on its handles their state line has
+-- " PA=<pole id>"; our copy of that pole shows its laser (LaserSplineMesh is hidden in game - SetHiddenInGame(false,
+-- true) + UpdateLaser(), checked live 2026-12-02) and hides it again when they let go
+table.insert(P.Handlers.state, function()
+    local C = DoorCls.pa_cache                          -- (5 Hz is enough to show / hide a laser - review: cost)
+    if C and now() < C.t then return C.v end
+    local out = ""
+    pcall(function()
+        for id, o in pairs(Objs) do
+            if o.k == "pole" then
+                local a = fresh(o)
+                if a and a:IsAnyHandAttachedToHandles() then out = " PA=" .. id; return end
+            end
+        end
+    end)
+    DoorCls.pa_cache = { t = now() + 0.2, v = out }
+    return out
+end)
+-- 1.8.5: grab turrets. The player possessing one sends " GT=<yaw>,<pitch>,<id>" (its YawMesh / PitchMesh) and, while
+-- its hand (TempGun:GetHand(), AWireGunPrototype - PDB) is out, that hand as " L=x,y,z" (drawn like a player's hand)
+table.insert(P.Handlers.state, function()
+    if now() < (DoorCls.gt_none or 0) then return "" end    -- (not in a turret: look again in 0.5 s)
+    local out = ""
+    pcall(function()
+        local pc = Game.pc
+        local pca = valid(pc) and pc:GetAddress()
+        if not pca then return end
+        for id, o in pairs(Objs) do
+            if o.k == "turret" then
+                local a = fresh(o)
+                local ctl = a and a.Controller
+                if valid(ctl) and ctl:GetAddress() == pca then
+                    local y, pm = a.YawMesh, a.PitchMesh
+                    if valid(y) and valid(pm) then
+                        out = (" GT=%.0f,%.0f,%s"):format(y:K2_GetComponentRotation().Yaw, pm:K2_GetComponentRotation().Pitch, id)
+                    end
+                    local g = a.TempGun
+                    local h = valid(g) and g:GetHand()
+                    local pv = a.LaunchPivot
+                    if valid(h) and valid(pv) then
+                        local l, q = h:K2_GetActorLocation(), pv:K2_GetComponentLocation()
+                        if dist(l, q) > 80 then out = out .. (" L=%.0f,%.0f,%.0f"):format(l.X, l.Y, l.Z) end
+                    end
+                    return
+                end
+            end
+        end
+    end)
+    if out == "" then DoorCls.gt_none = now() + 0.5 end
+    return out
+end)
+function DoorCls.turret_tick()
+    local pc = Game.pc
+    local pca = valid(pc) and pc:GetAddress()
+    if not pca then return end
+    for _, pl in pairs(P.Net.players or {}) do
+        local s = pl.state
+        local yw, pt, id
+        if type(s) == "string" then yw, pt, id = s:match(" GT=(%-?%d+),(%-?%d+),(%S+)") end   -- (not "x and match": keeps 1 value)
+        if id and s:match("^%S+ %S+ %S+ %S+ %S+ %d+ (%S+)") == Game.map then
+            local o = Objs[id]
+            local a = o and o.k == "turret" and fresh(o)
+            local ctl = a and a.Controller
+            if a and not (valid(ctl) and ctl:GetAddress() == pca) then          -- (never the one WE sit in)
+                local y, pm = a.YawMesh, a.PitchMesh
+                if valid(y) and valid(pm) then
+                    local r1, r2 = y:K2_GetComponentRotation(), pm:K2_GetComponentRotation()
+                    y:K2_SetWorldRotation({ Pitch = r1.Pitch, Yaw = tonumber(yw), Roll = r1.Roll }, false, {}, true)
+                    pm:K2_SetWorldRotation({ Pitch = tonumber(pt), Yaw = tonumber(yw), Roll = r2.Roll }, false, {}, true)
+                end
+            end
+        end
+    end
+end
+DoorCls.aim = { shown = {}, next = 0 }
+-- 1.8.6: rail-pulled parts (rocket pad, HSH platform) follow the puller live: every 0.15 s (from aim_tick) the
+-- position goes out when it moved since the last send - not while a friend's position is being applied (h_quiet)
+function DoorCls.slide_tick()
+    if not field_on("H") then return end
+    for id, o in pairs(Objs) do
+        if o.k == "slide" and now() >= (o.h_quiet or 0) then
+            local a = fresh(o)
+            local cur = a and read_state(o)
+            if cur and cur.pos then
+                local last = o.h_last or o.home
+                if not last then o.h_last = cur.pos
+                elseif dist(cur.pos, last) > 12 then
+                    o.h_last, o.home = cur.pos, cur.pos
+                    send("H " .. id, ("%.0f,%.0f"):format(cur.pos.X, cur.pos.Y))
+                end
+            end
+        end
+    end
+end
+function DoorCls.aim_tick()
+    local A, t = DoorCls.aim, now()
+    if t < A.next then return end
+    A.next = t + 0.15
+    local want = {}
+    for _, pl in pairs(P.Net.players or {}) do
+        local s = pl.state
+        local id = type(s) == "string" and s:match(" PA=(%S+)")
+        if id and s:match("^%S+ %S+ %S+ %S+ %S+ %d+ (%S+)") == Game.map then want[id] = true end
+    end
+    for id in pairs(want) do
+        local o = Objs[id]
+        local a = o and o.k == "pole" and fresh(o)
+        if a then
+            local m = a.LaserSplineMesh
+            if valid(m) then
+                if not A.shown[id] then m:SetHiddenInGame(false, true); A.shown[id] = true end
+                -- (UpdateLaser follows the pole as it turns)
+                a:UpdateLaser()                                   -- (no params, PDB) follows the pole as it turns
+            end
+        end
+    end
+    pcall(DoorCls.turret_tick)
+    pcall(DoorCls.slide_tick)
+    for id in pairs(A.shown) do
+        if not want[id] then
+            A.shown[id] = nil
+            local o = Objs[id]
+            local a = o and fresh(o)
+            -- (not while OUR hand is on it: then the game shows its own laser)
+            if a and not a:IsAnyHandAttachedToHandles() and valid(a.LaserSplineMesh) then a.LaserSplineMesh:SetHiddenInGame(true, true) end
+        end
+    end
+end
+function DoorCls.bat_tick(dt)
+    local t = now()
+    for _, pl in pairs(P.Net.players or {}) do
+        local s = pl.state
+        if type(s) == "string" and s:find(" BT=", 1, true) and s:match("^%S+ %S+ %S+ %S+ %S+ %d+ (%S+)") == Game.map then
+            local x, y, z, p, yw, r, id = s:match(" BT=(%-?%d+),(%-?%d+),(%-?%d+),(%-?%d+),(%-?%d+),(%-?%d+),(%S+)")
+            local o = id and Objs[id]
+            local a = o and o.k == "batt" and fresh(o)
+            if a and not a:IsAttachedToHand() then
+                local T = { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) }
+                local q = (t < (o.bt_until or 0) and o.btp) or T          -- (a new carry starts where it is)
+                local k = math.min(1, (dt or 0.016) * 15)          -- (smooth the 20 Hz samples)
+                o.btp = { X = q.X + (T.X - q.X) * k, Y = q.Y + (T.Y - q.Y) * k, Z = q.Z + (T.Z - q.Z) * k }
+                o.bt_until = t + 1.5
+                a:K2_SetActorLocationAndRotation(o.btp, { Pitch = tonumber(p), Yaw = tonumber(yw), Roll = tonumber(r) }, false, {}, true)
+            end
+        end
+    end
+end
 local BASE_CLS = { BP_Piston_C = true, BP_Piston_01_C = true }
 local BaseOut = { addr = nil, id = nil }
 table.insert(P.Handlers.state, function()

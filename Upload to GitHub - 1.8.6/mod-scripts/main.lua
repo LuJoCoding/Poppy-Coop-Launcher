@@ -12,7 +12,7 @@
   Console (F10):  coop_status | coop_host [name] | coop_join <ip[:port]> [name] | coop_off
 ]]
 
-local VERSION = "1.8.5"   -- 1.8.0: CH3 checkpoints by story order (higher id = further), map auto brightness no longer reads pixels every capture (CH1/CH2 lag spikes), CH3 friend figure parts set only when moved, crash report version/log; 1.7.9: launcher map options (map_hz, map_res), 60 fps limit removed; 1.7.8: minimap (radar, key N, launcher switch), friend-frozen message, failed hooks never retried (UE4SS stack); 1.7.7: CH2 freezes (hooks spread, fewer), levers, button presses, catch-up kept at start, out-of-bounds, broken settings save, light repair; 1.7.5: Chapter 5 world sync (MushyMeow: levers, valves, scanners, doors, story progress), friend figures + colours in CH3-5, call param-count check, census speed-up; 1.7.4: CH1 tapes + VHS players shared, two-hand scanners, settings check with friends, start banner, F6 debounce; 1.7.3: CH1 power puzzles live only (teleport back), MAF levers pulled, hallway+storage loaded for friends, bg_levels off in CH1; 1.7.2: launcher update list, friends invite + direct join; 1.7.1: CH1 area loading shared again, Huggy chase start local, load-time level events not shared (teleports), breakers (blue + inventory), pickups verified; 1.7.0: CH1 MAF tubes, no door-close/streaming sharing, spawned pickups, team hands, flashlight key F, local host auto-join, crouch figure, world-reload crash; 1.6.9: CH1 Load Game -> team checkpoint, breaker colours, Huggy key + pickups gone for all (also speedrun), MAF vent door; CH2 hook crash fix; 1.6.8: CH1 Storage breakers synced (layout + pickups), GrabPack box not synced; 1.6.7: CH1 crash at the Steam Hallway (Storage loading): level slots by path, assets re-found; 1.6.6: CH1 power room short circuit + power puzzle sync, stale part crash; 1.6.5: CH1 crash on area streaming, scanner sync with power, New Game resets poses, CH2 furnace doors; 1.6.4: crash fixes on level changes, CH1 hand scanners live, code door, New Game; 1.5.6: Chapter 1 speedrun mode, shared checkpoints (Load Game -> furthest), keys and doors fixed; 1.5.5: merge of 1.5.0 (ch3-5 experimental, several games per PC) with chat menu/text boxes/solid friends/commands; 1.4.9: status key F11 (F10 is the console); 1.4.8: level-script lever sync, checkpoint follow, census perf, CH2 hand pose; 1.4.1: scan performance; 1.4.0: Launcher 3, CH2 props/minigames; 1.3.5: Chapter 1 pose/puzzle sync, crash fixes for streamed-out levels
+local VERSION = "1.8.6"   -- 1.8.0: CH3 checkpoints by story order (higher id = further), map auto brightness no longer reads pixels every capture (CH1/CH2 lag spikes), CH3 friend figure parts set only when moved, crash report version/log; 1.7.9: launcher map options (map_hz, map_res), 60 fps limit removed; 1.7.8: minimap (radar, key N, launcher switch), friend-frozen message, failed hooks never retried (UE4SS stack); 1.7.7: CH2 freezes (hooks spread, fewer), levers, button presses, catch-up kept at start, out-of-bounds, broken settings save, light repair; 1.7.5: Chapter 5 world sync (MushyMeow: levers, valves, scanners, doors, story progress), friend figures + colours in CH3-5, call param-count check, census speed-up; 1.7.4: CH1 tapes + VHS players shared, two-hand scanners, settings check with friends, start banner, F6 debounce; 1.7.3: CH1 power puzzles live only (teleport back), MAF levers pulled, hallway+storage loaded for friends, bg_levels off in CH1; 1.7.2: launcher update list, friends invite + direct join; 1.7.1: CH1 area loading shared again, Huggy chase start local, load-time level events not shared (teleports), breakers (blue + inventory), pickups verified; 1.7.0: CH1 MAF tubes, no door-close/streaming sharing, spawned pickups, team hands, flashlight key F, local host auto-join, crouch figure, world-reload crash; 1.6.9: CH1 Load Game -> team checkpoint, breaker colours, Huggy key + pickups gone for all (also speedrun), MAF vent door; CH2 hook crash fix; 1.6.8: CH1 Storage breakers synced (layout + pickups), GrabPack box not synced; 1.6.7: CH1 crash at the Steam Hallway (Storage loading): level slots by path, assets re-found; 1.6.6: CH1 power room short circuit + power puzzle sync, stale part crash; 1.6.5: CH1 crash on area streaming, scanner sync with power, New Game resets poses, CH2 furnace doors; 1.6.4: crash fixes on level changes, CH1 hand scanners live, code door, New Game; 1.5.6: Chapter 1 speedrun mode, shared checkpoints (Load Game -> furthest), keys and doors fixed; 1.5.5: merge of 1.5.0 (ch3-5 experimental, several games per PC) with chat menu/text boxes/solid friends/commands; 1.4.9: status key F11 (F10 is the console); 1.4.8: level-script lever sync, checkpoint follow, census perf, CH2 hand pose; 1.4.1: scan performance; 1.4.0: Launcher 3, CH2 props/minigames; 1.3.5: Chapter 1 pose/puzzle sync, crash fixes for streamed-out levels
 local UEHelpers = require("UEHelpers")
 
 -- Crash fix (2026-11-16): UE4SS's UEHelpers caches the PlayerController across level loads and then calls
@@ -810,6 +810,60 @@ local function hand_pose_job()
     end
     HandScan.pose = pose
 end
+-- 1.8.6: Chapter 1 power puzzles. The GrabPack's wire (native Rope) keeps its corners out of reach, but the poles
+-- it wraps around say so: PowerConduit_C.PowerReceiver:IsReceivingPower() (native, no params) - in OUR world only
+-- our own cable powers them. While a hand is out and poles near its cable get power: " xE=1" (green cable at the
+-- friends') and " xP=corners" (those poles, chained from the hand back towards us). The pole list is cached 5 s
+-- (forgotten when a level unloads), the powered ones are read at most 5x a second and shared by both hands.
+H2.c1 = { at = -100, list = {}, pw_at = -100, on = {} }
+function H2.ch1_powered()
+    local C = H2.c1
+    if game_time - C.pw_at < 0.2 then return C.on end
+    C.pw_at = game_time
+    if game_time - C.at > 5 then
+        C.at, C.list = game_time, {}
+        for _, a in ipairs(FindAllOf("PowerConduit_C") or {}) do
+            if valid(a) and not a:GetFullName():find("Default__", 1, true) then C.list[#C.list + 1] = a end
+        end
+    end
+    C.on = {}
+    for _, a in ipairs(C.list) do
+        if valid(a) then
+            local rc = a.PowerReceiver
+            if valid(rc) and rc:IsReceivingPower() == true then
+                local l = a:K2_GetActorLocation()
+                C.on[#C.on + 1] = { l.X, l.Y, l.Z + 150 }            -- (the top of the pole, where the cable runs)
+            end
+        end
+    end
+    return C.on
+end
+function H2.ch1_power(hand_xyz, me)
+    local on = {}
+    local hx, hy, hz = hand_xyz.X, hand_xyz.Y, hand_xyz.Z
+    local reach = math.sqrt((hx - me.X) ^ 2 + (hy - me.Y) ^ 2 + (hz - me.Z) ^ 2)
+    for _, v in ipairs(H2.ch1_powered()) do
+        -- only poles the cable from us to this hand can run past (a loose ellipse around it): poles powered by
+        -- anything else, or by the other hand's cable far away, don't bend or colour this one
+        local d = math.sqrt((v[1] - hx) ^ 2 + (v[2] - hy) ^ 2 + (v[3] - hz) ^ 2)
+                + math.sqrt((v[1] - me.X) ^ 2 + (v[2] - me.Y) ^ 2 + (v[3] - me.Z) ^ 2)
+        if d < reach * 1.6 + 400 then on[#on + 1] = v end
+    end
+    if #on == 0 then return nil end
+    local path, cur = {}, { hx, hy, hz }
+    while #on > 0 and #path < 8 do                                  -- nearest first, from the hand towards us
+        local bi, bd
+        for i, v in ipairs(on) do
+            local dd = (v[1] - cur[1]) ^ 2 + (v[2] - cur[2]) ^ 2 + (v[3] - cur[3]) ^ 2
+            if not bd or dd < bd then bi, bd = i, dd end
+        end
+        cur = table.remove(on, bi)
+        path[#path + 1] = cur
+    end
+    local r = {}
+    for i = #path, 1, -1 do r[#r + 1] = ("%.0f,%.0f,%.0f"):format(path[i][1], path[i][2], path[i][3]) end   -- (launcher first)
+    return table.concat(r, ";")
+end
 local function hand_tokens(pawn, loc)
     if CHAPTER == 2 then
         local ok, s = pcall(hand_tokens_ch2, pawn, loc)
@@ -859,6 +913,11 @@ local function hand_tokens(pawn, loc)
                 local hp = HandScan.pose and HandScan.pose[slot]
                 local extra = hp and (" %s=%s"):format(tag, hp)
                 out = out .. (extra or (" %s=%.0f,%.0f,%.0f"):format(tag, b.x, b.y, b.z))
+                if CHAPTER == 1 and not H2.c1_off then
+                    local ok, cs = pcall(H2.ch1_power, { X = b.x, Y = b.y, Z = b.z }, loc)
+                    if not ok then H2.c1_off = true; log("ch1 power cable sync off: %s", tostring(cs))
+                    elseif cs then out = out .. (" %sE=1 %sP=%s"):format(tag, tag, cs) end
+                end
             end
         end
     end
@@ -888,6 +947,7 @@ local function local_state()
     if yes("IsSprinting") or yes("Wants to Run?") then flags = flags | 2 end
     if yes("Flashlight On?") or yes("FlashlightOn") then flags = flags | 4 end
     if CHAPTER == 2 and try(function() return pawn["CurrentRight Extendo Hand"] end) == 1 then flags = flags | 32 end   -- green hand
+    if CHAPTER == 2 and yes("Has GreenHand Electricity") then flags = flags | 256 end   -- 1.8.6: green hand charged (glows)
     if Game.dead then flags = flags | 16 end
     -- Chapter 1: the GrabPack and the red hand are found during the chapter (64 no left hand, 128 no right)
     if CHAPTER == 1 then
@@ -1736,13 +1796,14 @@ local function f2_update(p, st, c, dt, crouch, dead)
     Cab.flashlight(p, st, c, crouch)
     Cab.boost(p, st, c, crouch, dead)
     -- green hand: the right hand takes the green colour while the player has it
-    local green = (st.flags & 32) ~= 0
+    -- 1.8.6: charged from a green power sender, it glows like the player's own (flag 256)
+    local green = (st.flags & 32) ~= 0 and (((st.flags & 256) ~= 0) and 2 or 1) or false
     if green ~= f.green then
         f.green = green
         -- 1.7.7: the material the hand really holds (a kept reference could be freed)
         local m = valid(f.handR) and try(function() return f.handR.SkeletalMeshComponent:GetMaterial(0) end)
         if valid(m) then
-            local rgb = green and F2_COL.G or F2_COL.R
+            local rgb = green == 2 and { 0.8, 7.0, 0.6 } or green and F2_COL.G or F2_COL.R
             pcall(function() m:SetVectorParameterValue(FName("Tint"), { R = rgb[1], G = rgb[2], B = rgb[3], A = 1.0 }) end)
         end
     end
@@ -1965,6 +2026,61 @@ local function g1_spawn(p, st)
     end
     p.g1 = g
 end
+-- 1.8.6: the Chapter 1 cable over the poles it wraps around (" LP=" corners, from H2.ch1_power) and green while
+-- it carries power (" LE=1"). Segment 1 is the figure's own cable actor; more are spawned once and kept.
+function H2.g1_cable(p, g, side, tip, hand, e, tgt)
+    local segs = g["segs" .. side]
+    if not segs then segs = { g["cable" .. side] }; g["segs" .. side] = segs end
+    local path = nil
+    if tip then
+        path = { tip }
+        for _, cp in ipairs((e or 0) > 0.9 and tgt and tgt.corners or {}) do path[#path + 1] = cp end
+        path[#path + 1] = hand
+    end
+    local need = path and math.min(#path - 1, 9) or 0
+    for i = #segs + 1, need do
+        local a = spawn_mesh(Assets.body, tip[1], tip[2], tip[3], 0.025, 0.025, 0.001)
+        if not a then break end
+        paint(a, "black")                                        -- (its own material; recoloured below)
+        segs[i] = a
+        local n = #FIGURE
+        for k in pairs(p.parts) do n = math.max(n, k) end
+        p.parts[n + 1] = a                                       -- (destroyed with the figure)
+        p.paths[n + 1] = try(function() return a:GetFullName():match("^%S+ (.+)$") end)
+        g["elec" .. side] = nil
+    end
+    local elec = (path and tgt and tgt.elec) and true or false
+    if g["elec" .. side] ~= elec then                            -- recolour only on change
+        g["elec" .. side] = elec
+        -- each segment's OWN dynamic material gets the new colour (no new material per change, see Cab.cable)
+        local rgb = elec and { 0.6, 4.0, 0.5 } or TARGET_RGB.black
+        local col = { R = rgb[1], G = rgb[2], B = rgb[3], A = 1.0 }
+        for _, a in ipairs(segs) do
+            if valid(a) then pcall(function()
+                local m = a.StaticMeshComponent:GetMaterial(0)
+                if valid(m) and Tint.param and m:GetClass():GetFName():ToString() == "MaterialInstanceDynamic" then
+                    m:SetVectorParameterValue(FName(Tint.param), col)
+                    m:SetVectorParameterValue(FName("Emissive Color"), { R = rgb[1] * 0.5, G = rgb[2] * 0.5, B = rgb[3] * 0.5, A = 1.0 })
+                end
+            end) end
+        end
+    end
+    for i, a in ipairs(segs) do
+        if valid(a) and (i <= need or g["shown" .. side .. i] ~= false) then pcall(function()
+            g["shown" .. side .. i] = i <= need or i == 1
+            if i <= need then
+                local A, B = path[i], path[i + 1]
+                if i == need then B = path[#path] end
+                local lx, ly, lz = B[1] - A[1], B[2] - A[2], B[3] - A[3]
+                local len = math.sqrt(lx * lx + ly * ly + lz * lz)
+                a:SetActorHiddenInGame(false)
+                a:K2_SetActorLocationAndRotation({ X = (A[1] + B[1]) / 2, Y = (A[2] + B[2]) / 2, Z = (A[3] + B[3]) / 2 },
+                    { Pitch = 90 + math.deg(math.atan(lz, math.sqrt(lx * lx + ly * ly))), Yaw = math.deg(math.atan(ly, lx)), Roll = 0 }, false, {}, true)
+                a:SetActorScale3D({ X = 0.025, Y = 0.025, Z = math.max(0.001, len / 100) })
+            elseif i > 1 then a:SetActorHiddenInGame(true) end
+        end) end
+    end
+end
 -- figure-local point (x forward, y right, z up from the capsule centre) -> world
 local function g1_world(c, x, y, z)
     local cy, sy = math.cos(math.rad(c.yaw)), math.sin(math.rad(c.yaw))
@@ -2038,15 +2154,7 @@ local function g1_update(p, st, c, crouch)
                 end
                 local tcopy = { dist = tgt.dist, thick = tgt.thick, bits = tgt.bits }
                 g1_anim_safe(function() if valid(skh) then g1_sk_anim(g, side, tcopy) end end, "sk_anim")
-                if valid(cab) then
-                    local lx, ly, lz = hx - tx, hy - ty, hz - tz
-                    local len = math.sqrt(lx * lx + ly * ly + lz * lz)
-                    pcall(function()
-                        cab:K2_SetActorLocationAndRotation({ X = (tx + hx) / 2, Y = (ty + hy) / 2, Z = (tz + hz) / 2 },
-                            { Pitch = 90 + math.deg(math.atan(lz, math.sqrt(lx * lx + ly * ly))), Yaw = math.deg(math.atan(ly, lx)), Roll = 0 }, false, {}, true)
-                        cab:SetActorScale3D({ X = 0.025, Y = 0.025, Z = math.max(0.001, len / 100) })
-                    end)
-                end
+                H2.g1_cable(p, g, side, { tx, ty, tz }, { hx, hy, hz }, e, tgt)
             elseif e > 0.03 and tgt then
                 local hx, hy, hz = rx + (tgt.x - rx) * e, ry + (tgt.y - ry) * e, rz + (tgt.z - rz) * e
                 local vx, vy, vz = tgt.x - rx, tgt.y - ry, tgt.z - rz
@@ -2057,18 +2165,11 @@ local function g1_update(p, st, c, crouch)
                 local o2y = hy - (X2[2] * G1_HAND[1] * G1S * m + Y2[2] * G1_HAND[2] * G1S + Z2[2] * G1_HAND[3] * G1S)
                 local o2z = hz - (X2[3] * G1_HAND[1] * G1S * m + Y2[3] * G1_HAND[2] * G1S + Z2[3] * G1_HAND[3] * G1S)
                 pcall(function() hand:K2_SetActorLocationAndRotation({ X = o2x, Y = o2y, Z = o2z }, { Pitch = ap, Yaw = ay, Roll = ar }, false, {}, true) end)
-                if valid(cab) then
-                    local lx, ly, lz = hx - tx, hy - ty, hz - tz
-                    local len = math.sqrt(lx * lx + ly * ly + lz * lz)
-                    pcall(function()
-                        cab:K2_SetActorLocationAndRotation({ X = (tx + hx) / 2, Y = (ty + hy) / 2, Z = (tz + hz) / 2 },
-                            { Pitch = 90 + math.deg(math.atan(lz, math.sqrt(lx * lx + ly * ly))), Yaw = math.deg(math.atan(ly, lx)), Roll = 0 }, false, {}, true)
-                        cab:SetActorScale3D({ X = 0.025, Y = 0.025, Z = math.max(0.001, len / 100) })
-                    end)
-                end
+                H2.g1_cable(p, g, side, { tx, ty, tz }, { hx, hy, hz }, e, tgt)
             else
                 pcall(function() hand:K2_SetActorLocationAndRotation({ X = sx, Y = sy, Z = sz }, rot, false, {}, true) end)
                 if valid(cab) then pcall(function() cab:SetActorScale3D({ X = 0.025, Y = 0.025, Z = 0.001 }) end) end
+                H2.g1_cable(p, g, side, nil)
             end
         end
     end
@@ -2383,6 +2484,8 @@ local function update_puppets(dt)
                     local hc = p.hand[tag]
                     hc.rot, hc.sc, hc.dist, hc.thick, hc.bits = h.rot, h.sc, h.dist, h.thick, h.bits   -- real hand pose (Chapter 1)
                     hc.anim, hc.corners, hc.elec = h.anim, h.corners, h.elec                           -- (Chapter 2)
+                elseif p.hand[tag] then
+                    p.hand[tag].corners, p.hand[tag].elec = nil, nil                                  -- (hand back: plain cable)
                 end
                 p.ext[tag] = p.ext[tag] + ((h and 1 or 0) - p.ext[tag]) * math.min(1, dt * (h and 16 or 9))
             end
@@ -2921,7 +3024,8 @@ function Ping.pings_tick()
 end
 -- 1.8.5: the spectator camera too - after a death reload it belongs to the freed old world, and
 -- spectate_end() called valid() on it (IsValid on a freed object crashes UE4SS: player crash report)
-table.insert(Handlers.unload, function() Ping.list = {}; Ping.spec = nil end)   -- positions belong to the old level
+table.insert(Handlers.unload, function() Ping.list = {}; Ping.spec = nil end)
+table.insert(Handlers.unload, function() H2.c1.at, H2.c1.list, H2.c1.pw_at, H2.c1.on = -100, {}, -100, {} end)   -- (old level's poles)   -- positions belong to the old level
 _G.PoppyCoop_ping = function() Ping.req = true end          -- console/dev
 -- chat (default Y): opens the chat menu (coop_extra UI): 1-8 send a quick phrase, or type a text + Enter.
 -- Event "chat": "<n>" = quick phrase n, "t:<text>" = typed text. Everyone gets it in the message feed and it

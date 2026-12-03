@@ -373,9 +373,31 @@ local function seen_recently(key)
         or (key:sub(1, 4) == "out|" and P.DEDUPE_ECHO) or DEDUPE
     return t and P.game_time() - t < window
 end
+-- 1.8.6: on/off pairs of the live power events - marking one forgets its opposite, so on -> off -> on within the
+-- dedupe window still sends (and applies) the second "on" (a cable flickering over a pole)
+P.PAIR = { ["Activate Conduit FX"] = "Deactivate Conduit FX", ["Deactivate Conduit FX"] = "Activate Conduit FX",
+    ActivateElectricSphere = "DeactivateElectricSphere", DeactivateElectricSphere = "ActivateElectricSphere",
+    ["Activate Power Gate"] = "Deactivate Power Gate", ["Deactivate Power Gate"] = "Activate Power Gate" }
+do
+    local B0 = "BndEvt__PowerConduit_PowerReceiver_K2Node_ComponentBoundEvent_0_OnPowerChange__DelegateSignature"
+    local B2 = "BndEvt__PowerConduit_PowerReceiver_K2Node_ComponentBoundEvent_2_OnPowerChange__DelegateSignature"
+    local R0 = "BndEvt__ElectricalRisingPlatform_PowerConduit_K2Node_ComponentBoundEvent_0_OnActivate__DelegateSignature"
+    local R1 = "BndEvt__ElectricalRisingPlatform_PowerConduit_K2Node_ComponentBoundEvent_1_OnDeactivate__DelegateSignature"
+    P.PAIR[B0], P.PAIR[B2], P.PAIR[R0], P.PAIR[R1] = B2, B0, R1, R0
+end
+P.forget_pair = function(key)
+    local path, fn, args = key:match("act|([^|]*)|([^|]*)|([^|]*)$")
+    local other = fn and P.PAIR[fn]
+    if not other then return end
+    local suf = "act|" .. path .. "|" .. other .. "|" .. args
+    for k in pairs(recent) do
+        if k ~= "__swept" and k:sub(-#suf) == suf then recent[k] = nil end
+    end
+end
 local function mark(key)
     local t = P.game_time()
     recent[key] = t
+    if key:find("ctivate", 1, true) or key:find("BndEvt", 1, true) then P.forget_pair(key) end
     if t - (recent.__swept or 0) > 10 then          -- bounded: drop entries older than 10 s
         recent.__swept = t
         for k, v in pairs(recent) do if k ~= "__swept" and t - v > 10 then recent[k] = nil end end
@@ -389,7 +411,10 @@ local Ledger = {}            -- ordered list of { kind, path, fn, args, remote }
 -- whenever the area loaded again in a friend's game (or while it was away: pending), it pulled that friend back
 -- there from wherever they were - twice in a row for Noah (1.7.2, "teleported back after the chase"). So these are
 -- applied only live, while the puzzle is loaded at the friend's; never remembered or re-applied later.
-P.LIVE_ONLY_FNS = { ["On Powered_Event"] = true }
+P.LIVE_ONLY_FNS = { ["On Powered_Event"] = true,
+    ["BndEvt__PowerConduit_PowerReceiver_K2Node_ComponentBoundEvent_0_OnPowerChange__DelegateSignature"] = true, ["BndEvt__PowerConduit_PowerReceiver_K2Node_ComponentBoundEvent_2_OnPowerChange__DelegateSignature"] = true,
+    ActivateElectricSphere = true, DeactivateElectricSphere = true, ["Activate Conduit FX"] = true, ["Deactivate Conduit FX"] = true, ["Activate Power Gate"] = true, ["Deactivate Power Gate"] = true,
+    ["BndEvt__ElectricalRisingPlatform_PowerConduit_K2Node_ComponentBoundEvent_0_OnActivate__DelegateSignature"] = true, ["BndEvt__ElectricalRisingPlatform_PowerConduit_K2Node_ComponentBoundEvent_1_OnDeactivate__DelegateSignature"] = true }
 local LedgerKeys = {}
 local Pending = {}           -- key -> event whose actor isn't loaded locally yet
 
@@ -1144,6 +1169,21 @@ local REMAP = {
     -- power room: the solved power puzzle runs its whole chain (scanner power, lights, Huggy, doors, streaming)
     -- from this one event; sending its nested calls one by one didn't power anything for the others
     PowerConnector_Master_C = { ["On Powered_Event"] = "On Powered_Event" },
+    -- 1.8.6: the glow of the power poles the cable runs past / of the breaker coils (CH1 + CH2 PowerConduit): the
+    -- friends see the poles light up and go out with the player's cable (live only, see LIVE_ONLY_FNS)
+    -- (its receiver's OnBeginPower / OnEndPower handlers, no params: _0 lights the sphere + light (10000), _2 puts
+    -- them out - both verified live in CH1 2026-12-03; "Conduit Charge" alone changed nothing visible)
+    PowerConduit_C = { ["BndEvt__PowerConduit_PowerReceiver_K2Node_ComponentBoundEvent_0_OnPowerChange__DelegateSignature"] = "BndEvt__PowerConduit_PowerReceiver_K2Node_ComponentBoundEvent_0_OnPowerChange__DelegateSignature",
+        ["BndEvt__PowerConduit_PowerReceiver_K2Node_ComponentBoundEvent_2_OnPowerChange__DelegateSignature"] = "BndEvt__PowerConduit_PowerReceiver_K2Node_ComponentBoundEvent_2_OnPowerChange__DelegateSignature",
+        -- Chapter 2's PowerConduit (no receiver component): blue glow + light 10000 on / off, verified live 2026-12-03
+        ["Activate Conduit FX"] = "Activate Conduit FX", ["Deactivate Conduit FX"] = "Deactivate Conduit FX" },
+    PowerBreakers_BP_C = { ActivateElectricSphere = "ActivateElectricSphere", DeactivateElectricSphere = "DeactivateElectricSphere" },
+    -- Chapter 2 rising platforms driven by a pole (UsePowerConduit): the cable through the pole lifts them, out of
+    -- it they sink again - both handlers (no params) verified live 2026-12-03 (Powered, rises 0 -> 161 / back to 0)
+    -- Chapter 2 power gates a pole raises when the cable runs through it (they cut a cable left in them): verified
+    -- live 2026-12-03 ("Activate Power Gate" -> gate mesh Z -180 -> 0)
+    PowerGate_Cancellator_BP_C = { ["Activate Power Gate"] = "Activate Power Gate", ["Deactivate Power Gate"] = "Deactivate Power Gate" },
+    ElectricalRisingPlatform_C = { ["BndEvt__ElectricalRisingPlatform_PowerConduit_K2Node_ComponentBoundEvent_0_OnActivate__DelegateSignature"] = "BndEvt__ElectricalRisingPlatform_PowerConduit_K2Node_ComponentBoundEvent_0_OnActivate__DelegateSignature", ["BndEvt__ElectricalRisingPlatform_PowerConduit_K2Node_ComponentBoundEvent_1_OnDeactivate__DelegateSignature"] = "BndEvt__ElectricalRisingPlatform_PowerConduit_K2Node_ComponentBoundEvent_1_OnDeactivate__DelegateSignature" },
     -- Make-A-Friend / vent puzzle: the vent doors the Huggy chase and the vent puzzle open
     OpenVentDoor_C = { ["Open Door"] = "Open Door" },
     -- Make-A-Friend: a lever opens its toy tube, which then sends the parts down the track
