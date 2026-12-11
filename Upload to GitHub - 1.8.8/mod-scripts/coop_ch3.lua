@@ -2098,19 +2098,29 @@ end
 -- area); after the load the area must be the one the transition leads to, else the chain stops; the move back
 -- happens only while we are still in the area we left. LevelToLoad = ELevelSpawn = MAPS order (verified in game).
 local AreaTp = nil    -- { name, map, from, from_map, expect, t, hops, arrived, at }
+-- 1.8.9 (user 2026-12-11: F6 to a friend in the Final put him in the Counselor's Office, then Dome <-> Counselor's
+-- Office back and forth, stuck): the areas a route already went through are never taken again (kept 3 min for the
+-- same target, also across F6 presses), and the dream / Final areas (DreamOne 3, DreamTwo 9, Final 10) are only
+-- reached through the story, never by walking: only a transition straight into them counts.
+-- (fields of P: coop_ch3 is at Lua's 200-locals limit)
+P.area_route = { map = nil, seen = {}, t = -1e9, story = { [3] = true, [9] = true, [10] = true } }
 local function area_tp(name, map, hops)
+    local AreaRoute, STORY_ONLY = P.area_route, P.area_route.story
     local gt = P.game_time and P.game_time() or now()
     if AreaTp and not AreaTp.arrived and gt - AreaTp.t < 10 then return true end   -- already on the way
     local cur, want = MAP_IDX[Game.map], MAP_IDX[map]
     local pawn = Game.pawn
     if not (cur and want) or cur == want or not valid(pawn) then return false end
+    if AreaRoute.map ~= map or os.clock() - AreaRoute.t > 180 then AreaRoute.map, AreaRoute.seen = map, {} end
+    AreaRoute.t = os.clock()
+    AreaRoute.seen[cur] = true
     local me = loc_of(pawn)
     local best, bscore, bd, blv = nil, math.huge, math.huge, nil
     for _, a in ipairs(try(function() return FindAllOf("BP_LevelTransitionTrigger_C") end) or {}) do
         if valid(a) then
             local full = try(function() return a:GetFullName() end) or "Default__"
             local lv = not full:find("Default__", 1, true) and tonumber(try(function() return a.LevelToLoad end))
-            if lv and lv ~= cur then
+            if lv and lv ~= cur and (lv == want or not (AreaRoute.seen[lv] or STORY_ONLY[want] or STORY_ONLY[lv])) then
                 local score = (lv == want and 0) or ((lv == HUB and cur ~= HUB) and 1)
                     or (math.abs(lv - want) < math.abs(cur - want) and 10 + math.abs(lv - want)) or nil
                 local l = score and loc_of(a)
@@ -2119,7 +2129,15 @@ local function area_tp(name, map, hops)
             end
         end
     end
-    if not best then return false end
+    if not best then
+        -- (1.8.9) say why instead of "nobody to teleport to"; we stay where we are
+        log("ch3: no way from %s to %s's area %s (by walking)", tostring(Game.map), name, map)
+        if P.popup then
+            pcall(P.popup, STORY_ONLY[want] and ("%s is in a story-only area - get there through the story (F6 works once you are in the same area)"):format(name)
+                or ("Can't get to %s's area from here - walk on, then F6 again"):format(name))
+        end
+        return true
+    end
     if P.crumb then P.crumb("ch3: area teleport") end
     pawn:K2_SetActorLocation({ X = best.X, Y = best.Y, Z = best.Z }, false, {}, true)
     pcall(function() pawn.CharacterMovement.Velocity = { X = 0, Y = 0, Z = 0 } end)

@@ -158,7 +158,13 @@ function M.off(why)
 end
 local function new_rt(world, n, col)
     -- Chapter 3 (UE 5.1): 6 parameters (no bSupportUAVs)
-    local rt = KRL:CreateRenderTarget2D(world, n, n, 2, col, false)
+    -- 1.8.9: CreateRenderTarget2D makes the render target INSIDE its world-context object. With the UWorld there,
+    -- our widget (it belongs to the game instance and outlives the level, see coop_extra UI.build) kept the old
+    -- world alive through the image brush -> "Fatal world leaks detected" on the next level load (user 2026-12-11,
+    -- F6 area change). The game instance as context: the render target lives outside every world.
+    local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
+    local gi = ok_obj(gs) and try(function() return gs:GetGameInstance(world) end)
+    local rt = KRL:CreateRenderTarget2D(ok_obj(gi) and gi or world, n, n, 2, col, false)
     if not ok_obj(rt) then error("no render target") end
     return rt
 end

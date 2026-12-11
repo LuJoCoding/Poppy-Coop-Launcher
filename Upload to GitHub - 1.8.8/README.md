@@ -122,6 +122,7 @@ puzzle steps, inventory, item pickups, moving parts with sane values). Anything 
 - **Chapter 3: CatNap fight together** - start it together, batteries put in by either of you count for both, either of you can pull the hatch shut, the cage door opens for both. If one of you dies, the other keeps the fight and the progress.
 - **Chapter 3: Miss Delight** - shared monster and chase in the School.
 - **Fewer crashes** in Chapters 1-3.
+- **F6 (go to friend)** - no more running in circles or getting stuck in the School. If your friend is somewhere only the story can reach (like the final fight), you get a message instead.
 
 ### 1.8.7
 - **Chapter 3: much less delay** - levers, doors, poles and puzzles reach your friend in well under a second (was up to 2-5 s).
