@@ -1129,7 +1129,10 @@ end
 local Excluded = {}   -- class -> logged once (a ReceiverBase that is no battery receiver)
 -- single objects that are never synced: the Final arena's elevator button sends whoever presses it down to the
 -- ending - pressed for a friend it would leave without them (each player presses their own)
-local NO_SYNC = { ["MP_FinalEncounter_Functionality:BP_InteractableButton_C_0"] = true }
+-- 1.8.9: the same for the GPZ elevator up to the Final (call button C_3, cage button C_1): the friend's press started
+-- OUR elevator without us (Discord log 2026-12-06: friend's U C_3/C_1 -> bInElevator here) and we were stuck in the GPZ
+local NO_SYNC = { ["MP_FinalEncounter_Functionality:BP_InteractableButton_C_0"] = true,
+    ["MP_GasProductionZone_Functionality:BP_InteractableButton_C_3"] = true, ["MP_GasProductionZone_Functionality:BP_InteractableButton_C_1"] = true }
 local function kind_on(kind)
     if kind.maps and not kind.maps[Game.map] then return false end
     if kind.k == "item" then return opt("sync_inventory") or opt("sync_destroy") end
@@ -1563,9 +1566,15 @@ LS.B_WANT = { "On Powered__", "OnReceive__", "_OnButtonPressed__", "Hand Scanner
     "PlateActivated__", "PlateDeactivated__", "On Generator Overcharged__", "Gas Transformed__",
     -- 1.8.8 (scout): power LOSS (HSH contraband receivers -> TV puzzle, Office power inputs, Bridge), Office battery
     -- props, Office vent key drop, Playhouse planks. NOT "Toggle Locked Door" (a toggle run twice undoes itself)
-    "On Lost Power__", "PowerOnBattery", "PowerOffBattery", "SetKeyPhysics", "Try Collapse Wood Planks" }   -- (not levers / buttons: FlipUp / AttemptActivate on the friend run their handlers already)
+    "On Lost Power__", "PowerOnBattery", "PowerOffBattery", "SetKeyPhysics", "Try Collapse Wood Planks",
+    -- 1.8.9 (user 2026-12-11): Counselor's Office battery room = CatNap's first appearance (LS_CounselorsOffice_
+    -- NappyCat_GassingToy_01 / _Knocked1 -> Dream Two). Picking up the room's battery (BP_PickUpBattery_C_1 OnCarry)
+    -- and putting it in (OnDream2BatteryAttach) run only for the player who did it: the friend saw no CatNap and was
+    -- left behind (Dream Two is story-only, F6 can't follow). LIVE only (LS.b_skip): you wake up in the Office again.
+    "_BP_PickUpBattery_C_1_K2Node_ActorBoundEvent_1_OnCarry__", "OnDream2BatteryAttach" }   -- (not levers / buttons: FlipUp / AttemptActivate on the friend run their handlers already)
 function LS.b_wanted(fn)
     if Game.map == M_FIN then return false end                          -- (the boss fight runs per player)
+    if Game.map ~= M_OFF and (fn:find("_OnCarry__", 1, true) or fn:find("OnDream2", 1, true)) then return false end   -- (1.8.9: Office only)
     if Game.map == M_OFF and fn:find("OnReceive__", 1, true) then return false end   -- (Office: batteries go in and out)
     for _, w in ipairs(LS.B_WANT) do if fn:find(w, 1, true) then return true end end
     return false
@@ -1612,6 +1621,7 @@ function LS.b_reg(q)
                     local key = "B " .. map .. ":" .. fn
                     local cnt = (tonumber(tostring(Ledger[key] or ""):match("^(%d+)")) or 0) + 1
                     B.done[key] = cnt
+                    if fn:find("OnDream2", 1, true) or fn:find("_OnCarry__", 1, true) then B.once = B.once or {}; B.once[fn] = true end   -- (1.8.9: played here)
                     send(key, ("%d,%d"):format(cnt, n))
                     log("ch3: level script event here: %s (%d params)", fn, n)
                 end)
@@ -1645,6 +1655,16 @@ function LS.b_skip(fn, arrive)
     -- 1.8.8: the friend's scanner animation played here (OnScanComplete) already fired our own button handler
     -- (seen live: the handler ran twice on the friend)
     if fn:find("_OnButtonPressed__", 1, true) and now() < (DoorCls.SC.played_until or 0) then return "scanner animation ran it" end
+    if fn == LS.GPZ_CHASE then return arrive and "only live" or nil end   -- (1.8.9: GPZ CatNap chase, LS.gpz_chase)
+    -- 1.8.9: the Office CatNap sequence (knock-out -> Dream Two -> you wake up in the Office again): a replay on
+    -- arrival would knock the player out again -> only live, and only once per session
+    if fn:find("OnDream2", 1, true) or fn:find("_OnCarry__", 1, true) then
+        if arrive then return "only live" end
+        LS.B.once = LS.B.once or {}
+        if LS.B.once[fn] then return "already played" end
+        LS.B.once[fn] = true
+        return nil
+    end
     local plate, on = fn:match("(Blockout_PressurePlate_BP_C_%d+)_K2Node_%w+_%d+_Plate(%a+)__")
     if not plate then return nil end
     if arrive then return "only live" end
@@ -1656,6 +1676,58 @@ function LS.b_skip(fn, arrive)
     -- under our feet. ActivatePlate? is only OUR plate: the friend's events don't change it)
     if mine and (mine["ActivatePlate?"] == true or (tonumber(mine.OverlappingCounter) or 0) > 0) then return "we stand on it" end
     return nil
+end
+-- 1.8.9 (user 2026-12-11): GPZ power room -> CatNap chase -> elevator to the Final. Taking the blue battery
+-- (BP_PickUpBattery_C_1) out of BP_ReceiverNew_C_1 lets the doorway volume BP_CutsceneTriggerVolume_C_1 (condition
+-- LS CanStartCatnapChase(out bCanStart)) start the chase (LS_GPZ_NappyCat_Doorway, BP_CatNap_Chase_C, game tag
+-- Playtime.GPZ.CatNapChaseStart). The friend's battery was only MOVED here (Y), so our receiver still held it, our
+-- condition stayed false and no CatNap came. Now: the chase tag appearing in this GPZ world = our chase started ->
+-- "B <GPZ>:GPZ_CatNapChase" (once per world, not when it was there from the load). The friend (in the GPZ, live
+-- only): takes our blue battery out of its receiver (Detached(), as the receiver does when it is pulled), then
+-- calls the level script's volume handler (OverlappedActor, OtherActor) with the volume + our pawn -> our own chase.
+-- Each player then runs his own chase and rides his own elevator (buttons C_1/C_3 in NO_SYNC).
+LS.GPZ_CHASE, LS.GPZ_TAG = "GPZ_CatNapChase", "Playtime.GPZ.CatNapChaseStart"
+LS.GPZ_VOL = "BndEvt__MP_GasProductionZone_Functionality_BP_CutsceneTriggerVolume_C_1_K2Node_ActorBoundEvent_0_ActorBeginOverlapSignature__DelegateSignature"
+function LS.gpz_tick(a)
+    if Game.map ~= M_GPZ or TagSeen == nil or not LS.addr then return end
+    local B, has = LS.B, TagSeen[LS.GPZ_TAG] == true
+    if B.gpz_w ~= LS.addr then B.gpz_w, B.gpz_had = LS.addr, has; return end   -- (first look in this world)
+    if not has or B.gpz_had then return end
+    B.gpz_had = true
+    if now() < (B.gpz_quiet or 0) then return end                       -- (the friend's event started ours)
+    local key = "B " .. M_GPZ .. ":" .. LS.GPZ_CHASE
+    local cnt = (tonumber(tostring(Ledger[key] or ""):match("^(%d+)")) or 0) + 1
+    B.done[key] = cnt
+    send(key, ("%d,0"):format(cnt))
+    log("ch3: GPZ CatNap chase started here - sent to the friends")
+end
+function LS.gpz_chase(a)
+    if TagSeen and TagSeen[LS.GPZ_TAG] then log("ch3: friend's GPZ CatNap chase: ours runs already"); return end
+    LS.B.gpz_quiet = now() + 15
+    local r = nil
+    for _, x in ipairs(FindAllOf("BP_ReceiverNew_C") or {}) do if valid(x) and x:GetFName():ToString() == "BP_ReceiverNew_C_1" then r = x end end
+    local held = r and tonumber(try(function() return r.State end)) == 1
+    if held then
+        for _, b in ipairs(FindAllOf("BP_PickUpBattery_C") or {}) do
+            -- (Detached() alone keeps the receiver powered: it lets go only when the battery is out of its reach -
+            -- verified live: moved 2-3 m into the room -> State 0, power off)
+            if valid(b) and b:GetFName():ToString() == "BP_PickUpBattery_C_1" then
+                pcall(function() b:Detached(); b:K2_SetActorLocation({ X = -11246, Y = -140, Z = 1337 }, false, {}, true) end)
+            end
+        end
+    end
+    local t = {}
+    pcall(function() a:CanStartCatnapChase(t) end)
+    local vol, pawn = try(function() return a.BP_CutsceneTriggerVolume_C_1_CanStartCatnapChase_MERGED_RefProperty end), Game.pawn
+    local ok = false
+    if valid(vol) and valid(pawn) then
+        LS.B.applying = true
+        ok = pcall(function() a[(P.nm or tostring)(LS.GPZ_VOL)](a, vol, pawn) end)
+        LS.B.applying = false
+    end
+    log("ch3: friend's GPZ CatNap chase -> battery %s, bCanStart=%s, volume handler %s", held and "taken out" or "not in its receiver",
+        tostring(t.bCanStart), ok and "called" or "NOT called")
+    if ok and P.popup then pcall(P.popup, "CatNap is coming - run to the elevator!") end
 end
 function LS.b_apply(a)
     local B = LS.B
@@ -1678,6 +1750,8 @@ function LS.b_apply(a)
             local skip = LS.b_skip(fn, arrive)
             if skip then
                 log("ch3: friend's level script event %s skipped (%s)", fn, skip)
+            elseif fn == LS.GPZ_CHASE then
+                LS.gpz_chase(a)
             elseif ar == 0 and try(function() return a[(P.nm or tostring)(fn)] end) then
                 B.quiet[fn] = now() + 5                 -- (its hook may fire after the call: no echo)
                 B.applying = true
@@ -1702,7 +1776,7 @@ local function read_ls()
         return
     end
     read_guards(a, d)
-    if opt("sync_lsevents", true) and opt("sync_activations") then LS.b_hook(a); LS.b_apply(a) end
+    if opt("sync_lsevents", true) and opt("sync_activations") then LS.b_hook(a); LS.b_apply(a); LS.gpz_tick(a) end
     local cur = {}
     for _, f in ipairs(d.flags) do cur[f[1]] = a[(P.nm or tostring)(f[1])] == true end
     local exp = opt("sync_levelscript_exp", false)

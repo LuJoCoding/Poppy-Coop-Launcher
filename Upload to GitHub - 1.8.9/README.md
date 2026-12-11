@@ -7,7 +7,7 @@ It's free to play, with no account needed. You just need the launcher.
 
 ## Download
 
-Download **`PoppyCoop_Launcher_1.8.8.zip`**
+Download **`PoppyCoop_Launcher_1.8.9.zip`**
 from this folder (or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
 
 Windows may show "Windows protected your PC" because the launcher isn't signed:
@@ -112,6 +112,11 @@ puzzle steps, inventory, item pickups, moving parts with sane values). Anything 
 - Rule of thumb: no engine errors in normal play. Each error leaks memory in UE4SS 3.0.1 and eventually crashes the game.
 
 ## Changelog
+
+### 1.8.9
+- **Chapter 3: CatNap chase in the GPZ** - when one of you takes the blue battery, CatNap comes for both of you.
+- **Chapter 3: elevator to the final fight** - no longer leaves without your friend. Everyone rides their own elevator, so step in and press the button yourself.
+- **Chapter 3: Counselor's Office** - putting in the battery knocks you both out and you both go to the dream.
 
 ### 1.8.8
 - **Chapter 1: power room cover** - tear off the cover in front of the breakers and it falls off for your friend too.
