@@ -17,6 +17,20 @@ if not P then return end
 local Coop, Net, Game, log, valid, try, Handlers = P.Coop, P.Net, P.Game, P.log, P.valid, P.try, P.Handlers
 local UEHelpers = require("UEHelpers")
 local now = P.game_time
+-- 1.8.8: engine of this game build (P.engine in main.lua). Chapter 1 exists as UE 4.26 (v1.1), 4.27 and 5.2 (v1.3):
+-- engine-specific calls/properties go by this, never by the chapter (TextStyle / bFlushInput / 7-arg
+-- CreateRenderTarget2D are UE5 only - on a 4.27 Chapter 1 the TextStyle read failed every 2 s and the leaked C stack
+-- crashed the game, 0xe06d7363 2026-12-06 01:44). UE.v5 = UE5 or newer, UE.rt7 = CreateRenderTarget2D has 7 args.
+local UE = { major = 4, minor = 0 }
+do
+    local ma, mi = 4, 0
+    if P.engine then ma, mi = P.engine() else ma = (P.CHAPTER == 2) and 4 or 5 end
+    UE.major, UE.minor = ma, mi
+    UE.v5 = ma >= 5
+    UE.rt7 = ma > 5 or (ma == 5 and mi >= 2)
+    log("engine: Unreal %d.%d", ma, mi)
+end
+P.nm = P.nm or function(x) return x end
 
 -- Physics-prop and monster syncing take control of game objects on the other player's machine. That was
 -- experimental and could stop a scripted chase or crash, so it is OFF unless config.txt asks for it:
@@ -232,12 +246,13 @@ function UI.build()
     end
     UI.input = UI.new("EditableTextBox")
     pcall(function() UI.input:SetHintText(FText("Type a message...")) end)
-    if P.CHAPTER == 2 then pcall(function() UI.input.WidgetStyle.Font.Size = 15 end) end   -- in place (UE5 style differs)
+    if not UE.v5 then pcall(function() UI.input.WidgetStyle.Font.Size = 15 end) end   -- in place (UE5 style differs)
     -- typed text: the default is dark (almost the panel colour) - light, written in place before AddToViewport.
-    -- UE4 (Chapter 2) colours it with ForegroundColor, UE5 (Chapter 1) with TextStyle.ColorAndOpacity.
+    -- UE4 (Chapter 2, Chapter 1 v1.1/4.27) colours it with ForegroundColor, UE5 with TextStyle.ColorAndOpacity.
+    -- (1.8.8: by engine, not chapter - a UE4 Chapter 1 has no TextStyle: that read failed, see UE above)
     local function light(c) c.R, c.G, c.B, c.A = 0.96, 0.96, 0.96, 1 end
     local st = UI.input.WidgetStyle
-    if P.CHAPTER == 2 then
+    if not UE.v5 then
         pcall(function() light(st.ForegroundColor.SpecifiedColor) end)
     else
         pcall(function() light(st.TextStyle.ColorAndOpacity.SpecifiedColor) end)
@@ -348,7 +363,7 @@ function UI.input_mode(ui)
     -- (Chapter 1 and 3-5 run on UE5, where both functions have an extra bFlushInput parameter; only Chapter 2
     -- is UE4. 1.7.8: was "Chapter 1 only" - in Chapter 3 every chat open/close failed, ~150 engine errors in a
     -- few minutes, and the game crashed inside UE4SS)
-    local ue5 = P.CHAPTER ~= 2
+    local ue5 = UE.v5                 -- 1.8.8: by engine (Chapter 1 v1.1 / 4.27 are UE4: no bFlushInput)
     if ui then
         if ue5 then pcall(function() wbl:SetInputMode_UIOnlyEx(pc, UI.input, 0, false) end)
         else pcall(function() wbl:SetInputMode_UIOnlyEx(pc, UI.input, 0) end) end
@@ -661,7 +676,8 @@ function MapCam.new_rt(krl, world)
     local N = UI.MAP_RT_CH2
     -- parameter count per engine: Chapter 2 (UE4) and Chapter 3 (UE 5.1, checked in its PDB: no bSupportUAVs)
     -- have 6, Chapter 1 (newer UE5) 7. (1.7.9: Chapter 3 got 7 -> an error that can't be caught there, every frame)
-    if P.CHAPTER ~= 2 and P.CHAPTER ~= 3 then
+    -- (1.8.8: by engine: UE 5.2+ = 7, UE4 Chapter 1 builds (4.26 / 4.27) = 6 like Chapter 2)
+    if UE.rt7 then
         return krl:CreateRenderTarget2D(world, N, N, 2, { R = 0, G = 0, B = 0, A = 1 }, false, false)
     end
     return krl:CreateRenderTarget2D(world, N, N, 2, { R = 0, G = 0, B = 0, A = 1 }, false)
@@ -739,7 +755,7 @@ function MapCam.ensure()
                                 DepthOfFieldScale = 0, MotionBlurAmount = 0, LensFlareIntensity = 0, VignetteIntensity = 0,
                                 GrainIntensity = 0, GrainJitter = 0, AmbientOcclusionIntensity = 0,
                                 ScreenSpaceReflectionIntensity = 0, SceneFringeIntensity = 0 }) do
-                pcall(function() pp["bOverride_" .. k] = true; pp[k] = v end)
+                pcall(function() pp[P.nm("bOverride_" .. k)] = true; pp[k] = v end)
             end
         end
         pcall(function() c.PostProcessBlendWeight = 1 end)
@@ -2478,7 +2494,7 @@ local function dump_obj(lines, obj, title)
         local n, ty = pr[1], pr[2]
         local v = ""
         if SIMPLE[ty] then
-            local ok, raw = pcall(function() return obj[n] end)
+            local ok, raw = pcall(function() return obj[P.nm(n)] end)
             v = " = " .. (ok and fmtval(raw, ty) or "?")
         end
         lines[#lines + 1] = ("    pr %s : %s%s"):format(n, ty, v)
@@ -2565,7 +2581,14 @@ if dev_exec_enabled() then
     LoopAsync(1000, function()
         -- in game the tick runs the exec file; queueing a job every second as well put Lua on UE4SS's
         -- ExecuteInGameThread queue all the time (suspected in the freezes) - menu only now
-        if Game.pawn ~= nil or (P.game_time and P.game_time() > 0 and Game.map ~= "?" and Game.map ~= "MainMenu") then return false end
+        -- round 8 (crash group D: UE4SS+0xb8820c = RegisterHook on the game thread while a LoopAsync runs Lua, e.g. the
+        -- level-script hooks after a death reload): once we are in game this loop ENDS for good - in game the mod tick
+        -- (a game-thread hook) runs the exec file every 2 s (DEV_TOOLS handler above). Test tools start the map from
+        -- the main menu once; a later return to the menu has no menu poller any more (test-only file, accepted).
+        if Game.pawn ~= nil or (P.game_time and P.game_time() > 0 and Game.map ~= "?" and Game.map ~= "MainMenu") then
+            log("dev exec: in game - menu poller stopped (the mod tick runs the exec file)")
+            return true
+        end
         ExecuteInGameThread(function()
             -- never touch cached objects here: during a level change they are already freed
             -- (IsValid on a freed object crashes UE4SS). The exec file is consumed once, so running

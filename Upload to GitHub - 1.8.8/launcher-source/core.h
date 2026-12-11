@@ -41,7 +41,8 @@ enum {
     RES_CH5 = 115, RES_UE4SS_56 = 116, RES_UE4SS_INI_56 = 117, RES_DWMAPI_56 = 118, RES_SIG_FIRST = 119,   // 119-123 signatures
     RES_CH3 = 124,      // Chapter 3 world sync script (coop_ch3.lua)
     RES_MAP3 = 125,     // Chapter 3 map picture (coop_map3.lua: baked colour maps, explored floor plan as fallback)
-    RES_FIG3 = 126      // Chapter 3 friend figure (coop_fig3.lua: Chapter-2-style toy figure with the GrabPack)
+    RES_FIG3 = 126,     // Chapter 3 friend figure (coop_fig3.lua: Chapter-2-style toy figure with the GrabPack)
+    RES_BOSS3 = 127     // 1.8.8: Chapter 3 shared monsters (coop_boss3.lua: teddy statue, Miss Delight, CatNap fight)
     // 130+: Chapter 3 baked map pictures (mod/maps3, listed by build.sh in build/maps3_res.h)
 };
 #include "build/maps3_res.h"
@@ -159,6 +160,9 @@ enum class DirState { None, NotFound, Ok, OkUnknownVersion, OldVersion };
 struct KeyBind { const wchar_t* id; const wchar_t* label; const wchar_t* def; std::wstring value; };
 struct SyncOpt { const wchar_t* id; const wchar_t* label; const wchar_t* hint; int chapters; bool value; };
 
+// 1.8.8: one copy of a chapter on this PC (e.g. the current Steam version and an older downpatch for speedruns)
+struct GameInstall { std::wstring dir, where; bool downpatch = false; std::wstring date; };
+
 struct Chapter {
     int num;
     const wchar_t* title;
@@ -179,6 +183,7 @@ struct Chapter {
     std::vector<KeyBind> keys;
     std::vector<SyncOpt> sync;
     std::wstring launch_opts;      // 1.7.9: own start options (chapter settings); empty = the ones set in Steam
+    std::vector<GameInstall> installs;   // 1.8.8: every usable copy found (newest Steam version + downpatch)
 };
 
 static std::vector<KeyBind> default_keys() {
@@ -418,37 +423,119 @@ struct Detect { Found what = Found::Nothing; std::wstring dir, where; };
 // Places a chapter can be in: every Steam library (steamapps\common\<game>) and Steam's download folder,
 // where a version downloaded with the Steam console (download_depot, i.e. a downpatch) always ends up:
 // steamapps\content\app_<app>\depot_<app+1> (Windows) / ubuntu12_32\steamapps\content\... (Linux Steam).
-static Detect detect_game(const Chapter& c) {
-    Detect best;
-    if (env(L"POPPYCOOP_LAUNCHER_TEST") == L"1" && env(L"POPPYCOOP_LAUNCHER_NODETECT") == L"1") return best;   // test: "not found" page
+// all candidate folders in search order (folder, where, downpatch?)
+struct Cand { std::wstring dir, where; bool downpatch; };
+static std::vector<Cand> game_candidates(const Chapter& c) {
+    std::vector<Cand> cands;
     std::wstring depot = L"depot_" + std::to_wstring(_wtoi(c.appid) + 1);
-    std::vector<std::pair<std::wstring, std::wstring>> cands;   // folder, where
     std::vector<std::wstring> roots = steam_roots(), libs;
     for (auto& r : roots) { add_unique(libs, r); add_vdf_libraries(r, libs); }
-    for (auto& r : roots) {
-        if (!*c.appid) break;
-        cands.push_back({ r + L"\\steamapps\\content\\app_" + c.appid + L"\\" + depot, L"Steam download folder (downpatch)" });
-        cands.push_back({ r + L"\\ubuntu12_32\\steamapps\\content\\app_" + c.appid + L"\\" + depot, L"Steam download folder (downpatch)" });
-    }
-    // Since the Poppy Playtime launcher update every chapter can also be inside the one "Poppy Playtime" app folder
-    // (seen: Poppy Playtime\Chapter5\ch5_pro, Poppy Playtime\PoppyPlaytime_Chapter3\Playtime_Chapter3)
     std::vector<std::wstring> inside;
     if (c.num == 3) inside = { L"PoppyPlaytime_Chapter3", L"Chapter3" };
     if (c.num == 4) inside = { L"PoppyPlaytime_Chapter4", L"Chapter4" };
     if (c.num == 5) inside = { L"Chapter5", L"PoppyPlaytime_Chapter5" };
-    for (auto& l : libs) {
-        cands.push_back({ l + L"\\steamapps\\common\\" + c.steam_folder, L"Steam library" });
-        for (auto& sub : inside) cands.push_back({ l + L"\\steamapps\\common\\Poppy Playtime\\" + sub, L"Steam library" });
-        if (*c.appid) cands.push_back({ l + L"\\steamapps\\content\\app_" + c.appid + L"\\" + depot, L"Steam download folder (downpatch)" });
+    // every depot_* folder of the app: the game's depot isn't always app+1 (Chapter 3: depot_2555198, and the game
+    // sits one level deeper there: depot_2555198\PoppyPlaytime_Chapter3)
+    auto add_depots = [&](const std::wstring& app_dir) {
+        bool any = false;
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW((app_dir + L"\\depot_*").c_str(), &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+                std::wstring dd = app_dir + L"\\" + fd.cFileName;
+                cands.push_back({ dd, L"Steam download folder (downpatch)", true });
+                for (auto& sub : inside) cands.push_back({ dd + L"\\" + sub, L"Steam download folder (downpatch)", true });
+                any = true;
+            }
+            while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+        if (!any) cands.push_back({ app_dir + L"\\" + depot, L"Steam download folder (downpatch)", true });
+    };
+    for (auto& r : roots) {
+        if (!*c.appid) break;
+        for (const wchar_t* sub : { L"\\steamapps", L"\\ubuntu12_32\\steamapps", L"\\steamrt64\\steamapps" })
+            add_depots(r + sub + L"\\content\\app_" + c.appid);
     }
-    for (auto& cand : cands) {
-        if (!dir_exists(cand.first)) continue;
-        std::wstring d = normalize_dir(c, cand.first);
+    // Since the Poppy Playtime launcher update every chapter can also be inside the one "Poppy Playtime" app folder
+    // (seen: Poppy Playtime\Chapter5\ch5_pro, Poppy Playtime\PoppyPlaytime_Chapter3\Playtime_Chapter3)
+    for (auto& l : libs) {
+        cands.push_back({ l + L"\\steamapps\\common\\" + c.steam_folder, L"Steam library", false });
+        for (auto& sub : inside) cands.push_back({ l + L"\\steamapps\\common\\Poppy Playtime\\" + sub, L"Steam library", false });
+        if (*c.appid) add_depots(l + L"\\steamapps\\content\\app_" + c.appid);
+    }
+    return cands;
+}
+// date of the game's shipping exe ("2024-05-30"), to tell two copies apart
+static std::wstring exe_date(const Chapter& c, const std::wstring& dir) {
+    Chapter t = c; t.dir = dir;
+    if (by_folder(t)) { std::wstring pj, ex; if (!find_proj(dir, pj, ex)) return L""; t.proj = pj; t.shipping = pj + L"-Win64-Shipping.exe"; }
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (!GetFileAttributesExW((dir + L"\\" + t.proj + L"\\Binaries\\Win64\\" + t.shipping).c_str(), GetFileExInfoStandard, &a)) return L"";
+    SYSTEMTIME st; FileTimeToSystemTime(&a.ftLastWriteTime, &st);
+    wchar_t b[32]; swprintf(b, 32, L"%04d-%02d-%02d", st.wYear, st.wMonth, st.wDay);
+    return b;
+}
+// identity of a copy = its shipping exe (the same folder is often reachable through several Steam paths / symlinks)
+static std::wstring copy_id(const Chapter& c, const std::wstring& dir) {
+    std::wstring pj = c.proj, sh = c.shipping;
+    if (by_folder(c)) { std::wstring ex; if (!find_proj(dir, pj, ex)) return lower(dir); sh = pj + L"-Win64-Shipping.exe"; }
+    std::wstring exe = dir + L"\\" + pj + L"\\Binaries\\Win64\\" + sh;
+    HANDLE f = CreateFileW(exe.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return lower(dir);
+    BY_HANDLE_FILE_INFORMATION fi = {};
+    bool ok = GetFileInformationByHandle(f, &fi) != 0;
+    CloseHandle(f);
+    if (!ok) return lower(dir);
+    wchar_t b[96];
+    swprintf(b, 96, L"%08lx:%08lx%08lx:%08lx%08lx", fi.dwVolumeSerialNumber, fi.nFileIndexHigh, fi.nFileIndexLow, fi.nFileSizeHigh, fi.nFileSizeLow);
+    return b;
+}
+// 1.8.8: every usable copy, each only once
+static std::vector<GameInstall> detect_all(const Chapter& c) {
+    std::vector<GameInstall> out;
+    std::vector<std::wstring> ids;
+    if (env(L"POPPYCOOP_LAUNCHER_TEST") == L"1" && env(L"POPPYCOOP_LAUNCHER_NODETECT") == L"1") return out;
+    for (auto& cand : game_candidates(c)) {
+        if (!dir_exists(cand.dir)) continue;
+        std::wstring d = normalize_dir(c, cand.dir);
+        if (!dir_usable(check_dir(c, d))) continue;
+        std::wstring id = copy_id(c, d);
+        if (env(L"POPPYCOOP_LAUNCHER_TEST") == L"1") {   // test: what was found
+            FILE* lf = _wfopen((env(L"TEMP") + L"\\pc_detect.txt").c_str(), L"a");
+            if (lf) { fwprintf(lf, L"ch%d %ls | %ls | %ls\n", c.num, d.c_str(), id.c_str(), cand.where.c_str()); fclose(lf); }
+        }
+        if (std::find(ids.begin(), ids.end(), id) != ids.end()) continue;
+        ids.push_back(id);
+        out.push_back({ d, cand.where, cand.downpatch, exe_date(c, d) });
+    }
+    // newest Steam version first, downpatches after it
+    std::stable_sort(out.begin(), out.end(), [](const GameInstall& a, const GameInstall& b) { return !a.downpatch && b.downpatch; });
+    return out;
+}
+// Places a chapter can be in: every Steam library (steamapps\common\<game>) and Steam's download folder,
+// where a version downloaded with the Steam console (download_depot, i.e. a downpatch) always ends up.
+static Detect detect_game(const Chapter& c) {
+    Detect best;
+    if (env(L"POPPYCOOP_LAUNCHER_TEST") == L"1" && env(L"POPPYCOOP_LAUNCHER_NODETECT") == L"1") return best;   // test: "not found" page
+    for (auto& cand : game_candidates(c)) {
+        if (!dir_exists(cand.dir)) continue;
+        std::wstring d = normalize_dir(c, cand.dir);
         DirState st = check_dir(c, d);
-        if (dir_usable(st)) return { Found::Ok, d, cand.second };
-        if (st == DirState::OldVersion && best.what == Found::Nothing) best = { Found::OldVersion, d, cand.second };
+        if (dir_usable(st)) return { Found::Ok, d, cand.where };
+        if (st == DirState::OldVersion && best.what == Found::Nothing) best = { Found::OldVersion, d, cand.where };
     }
     return best;
+}
+// 1.8.8: several copies found and the player hasn't picked one yet -> the chapter page asks
+static bool needs_version_pick(const Chapter& c) {
+    return c.installs.size() > 1 && ini_get(L"Launcher", (std::wstring(c.ini_key) + L"Picked").c_str()) != L"1";
+}
+static void pick_install(Chapter& c, const GameInstall& gi) {
+    c.dir = gi.dir; c.found_where = gi.where; bind_dir(c); c.state = check_dir(c, c.dir);
+    ini_set(L"Launcher", c.ini_key, c.dir);
+    ini_set(L"Launcher", (std::wstring(c.ini_key) + L"Picked").c_str(), L"1");
 }
 
 // developer mode (1.7.8, Launcher settings): record / replay movement keys are developer tools.
@@ -488,6 +575,7 @@ static void chapter_load(Chapter& c) {
         if (d.what != Found::Nothing) { c.dir = d.dir; c.found_where = d.where; bind_dir(c); }
     }
     c.state = check_dir(c, c.dir);
+    c.installs = detect_all(c);
     std::wstring s = sec_name(c);
     // keys: launcher.ini first, else what the mod already has in keybinds.txt
     std::string kb;
@@ -554,6 +642,7 @@ static std::vector<InstallItem> install_items(const Chapter& c) {
         { L"ue4ss\\Mods\\PoppyCoop\\Scripts\\coop_ch3.lua", RES_CH3, false },      // (does nothing outside Chapter 3)
         { L"ue4ss\\Mods\\PoppyCoop\\Scripts\\coop_map3.lua", RES_MAP3, false },    // (does nothing outside Chapter 3)
         { L"ue4ss\\Mods\\PoppyCoop\\Scripts\\coop_fig3.lua", RES_FIG3, false },    // (does nothing outside Chapter 3)
+        { L"ue4ss\\Mods\\PoppyCoop\\Scripts\\coop_boss3.lua", RES_BOSS3, false },  // (does nothing outside Chapter 3)
         { L"ue4ss\\Mods\\PoppyCoop\\colors.txt", RES_COLORS, false },
         { L"ue4ss\\Mods\\PoppyCoop\\enabled.txt", RES_ENABLED, false },
     };

@@ -53,7 +53,8 @@ local A = {
 }
 local SPH2 = 320                                -- cm per scale unit of the EngineMeshes sphere (BasicShapes: 100)
 local COL = { pack = { 0.045, 0.045, 0.05 }, tank = { 0.62, 0.035, 0.03 }, band = { 1.0, 0.70, 0.04 },
-              hose = { 0.025, 0.025, 0.028 }, cable = { 0.02, 0.02, 0.02 }, gun = { 1.0, 0.72, 0.05 } }
+              hose = { 0.025, 0.025, 0.028 }, cable = { 0.02, 0.02, 0.02 }, gun = { 1.0, 0.72, 0.05 },
+              mask = { 0.07, 0.07, 0.075 }, lens = { 0.30, 0.42, 0.48 } }
 
 local HIP = -2                                  -- hip pivot height (capsule frame: floor = -88)
 local LEG, UARM, FARM = 39, 27, 25              -- thigh = shin; upper arm; forearm (cm)
@@ -70,7 +71,14 @@ local TRUNK = {
     { "plate", "b", 6, 27, 31, -14, 0, 33, false, "pack" },
     { "tank", "c", 16, 16, 34, -22, 0, 39, true, "tank" },
     { "band", "c", 17.6, 17.6, 9, -22, 0, 39, true, "band" },
+    -- 1.8.8: the gas mask (hidden until the friend wears theirs: " GM=1"); "x" = cylinder lying along x (forward)
+    { "maskface", "s", 10, 22, 22, 10, 0, 73, nil, "mask" },
+    { "masklensL", "c", 8, 8, 3, 14.5, -5.5, 79, "x", "lens" },
+    { "masklensR", "c", 8, 8, 3, 14.5, 5.5, 79, "x", "lens" },
+    { "maskfilter", "c", 9, 9, 8, 17, 0, 67, "x", "mask" },
+    { "maskstrap", "c", 27.5, 27.5, 3, 0, 0, 79, nil, "mask" },
 }
+F.MASK = { "maskface", "masklensL", "masklensR", "maskfilter", "maskstrap" }
 -- single parts posed one by one: { name, shape, size x, y (cylinders: length from the pose), colour key, no shadow }
 local LIMBS = {
     { "thighL", "c", 14, 14 }, { "thighR", "c", 14, 14 }, { "footL", "s", 25, 12, 10 }, { "footR", "s", 25, 12, 10 },
@@ -128,7 +136,19 @@ local function tint(comp, rgb)
 end
 
 F.CABLE_EXTRA = 5      -- extra cable pieces per hand (a cable with up to 5 corners)
-F.BAT_BACK = 35        -- 1.8.7: cm a battery-carrying hand is drawn in front of the battery's grip
+-- 1.8.8: a friend carrying a battery (" LB=1" on that hand). Their hand is then back at their GrabPack (measured live:
+-- hand actor ~25 cm in front of the pawn) and the battery hangs in front of their CAMERA at 0.3 scale (first-person
+-- trick) - drawn at full size there in our world it went right through the figure's head and chest (C1). So the
+-- figure holds it like a person: hand resting on the launcher, forearm level, the battery's near face at the palm.
+-- SM_Battery: actor origin at its top, 36 x 36 x 76 cm below it (bounds measured live).
+F.CARRY = {
+    near = 95,      -- the carrying hand counts as "back at the GrabPack" this close to the friend's pawn (cm)
+    elev = 0,       -- forearm angle while carrying (degrees, level)
+    fwd = 21,       -- battery centre this far in front of the hand's wrist (half its depth + the palm)
+    up = 17,        -- battery top (= actor origin) this far above the wrist: the palm lies on its upper face
+    other_fwd = 22, -- other carryables (cubes, plugs, ...): their origin in front of the hand
+    match = 220,    -- a BT battery belongs to the figure whose sent position is this close (cm)
+}
 F.BEAM_RGB = { 0.05, 0.75, 1.0 }   -- 1.8.7: a cable carrying power (bright cyan, like the game's beam)
 function F.ckey(h)
     local c = h and h.corners
@@ -162,6 +182,8 @@ local function add(p, name, a)
 end
 -- last position / rotation set on each figure part (weak keys: a freed part's wrapper goes away with it)
 local PlacedAt = setmetatable({}, { __mode = "k" })
+local Figs = setmetatable({}, { __mode = "k" })    -- 1.8.8: our friends' figures (hand look, F.look_tick)
+F.Figs = Figs
 local function get(p, name)
     local i = p.f3.idx[name]
     local a = i and p.parts[i]
@@ -233,6 +255,7 @@ local function spawn_hands(p)
                     f["hsc" .. side] = T.hand
                     add(p, "hand" .. side, a)
                     f.key = nil
+                    f.hk, f["hk" .. side] = nil, nil      -- (1.8.8: the friend's hand look applied again)
                 else
                     a:K2_DestroyActor()
                 end
@@ -280,14 +303,15 @@ function F.spawn(st)
     local sph, sdiv = obj(A.sphere), 100
     if not sph then sph, sdiv = obj(A.sphere2), SPH2 end
     local mesh = { s = sph, c = obj(A.cyl), b = obj(A.cube), gun = gun }
-    local p = { parts = {}, paths = {}, keys = {}, f3 = { idx = {}, sc = {}, cable = {}, sdiv = sdiv }, cur = { x = st.x, y = st.y, z = st.z, yaw = st.yaw } }
+    local p = { parts = {}, paths = {}, keys = {}, f3 = { idx = {}, sc = {}, cable = {}, cn = {}, sdiv = sdiv }, cur = { x = st.x, y = st.y, z = st.z, yaw = st.yaw } }
     local x, y, z = st.x, st.y, st.z
     -- the trunk on its root at the hip pivot (index 1; parts 2 and 3 are pelvis and waist: main.lua checks part 3)
     local trunk = {}
     for i, d in ipairs(TRUNK) do
-        trunk[i] = { d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8] - HIP, 0, 0, d[9] and 90 or 0, d[10] }
+        trunk[i] = { d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8] - HIP, d[9] == "x" and 90 or 0, 0, (d[9] and d[9] ~= "x") and 90 or 0, d[10] }
     end
     if not group(p, world, "root", x, y, z + HIP, sized(trunk, sdiv), rgb, mesh) then return nil end
+    for _, n in ipairs(F.MASK) do local a = get(p, n); if a then a:SetActorHiddenInGame(true) end end
     for _, d in ipairs(LIMBS) do
         add(p, d[1], spawn_sm(world, mesh[d[2]], x, y, z, d[5] and COL[d[5]] or rgb, d[6]))
     end
@@ -314,6 +338,7 @@ function F.spawn(st)
         group(p, world, "shinroot" .. side, x, y, z, sized(shin, sdiv), rgb, mesh)
     end
     spawn_hands(p)
+    Figs[p] = true
     log("figure (Chapter 3): %d parts, launcher %s, hands %s", #p.parts, gun and "mesh" or "tube", get(p, "handL") and "yes" or "later")
     return p
 end
@@ -353,6 +378,33 @@ local function scale(f, name, a, x, y, z)
     a:SetActorScale3D({ X = x, Y = y, Z = z })
 end
 
+-- 1.8.8: the point at fraction e (0 .. 1) of the way along a polyline { {x,y,z}, ... } and the index of the last
+-- point already passed (the hand flies along its cable around the corners instead of straight through the wall)
+function F.along(route, e)
+    local n, total, len = #route, 0, {}
+    for i = 1, n - 1 do
+        local a, b = route[i], route[i + 1]
+        local l = sqrt((b[1] - a[1]) ^ 2 + (b[2] - a[2]) ^ 2 + (b[3] - a[3]) ^ 2)
+        len[i] = l
+        total = total + l
+    end
+    local s = clamp(e, 0, 1) * total
+    for i = 1, n - 1 do
+        local l = len[i]
+        if s <= l or i == n - 1 then
+            local k = l > 1e-3 and clamp(s / l, 0, 1) or 1
+            local a, b = route[i], route[i + 1]
+            return a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k, a[3] + (b[3] - a[3]) * k, i
+        end
+        s = s - l
+    end
+    local z = route[n]
+    return z[1], z[2], z[3], n - 1
+end
+-- figure -> where its carried battery is shown this frame (set by F.update, used by F.carry_tick); weak keys
+local Carry = setmetatable({}, { __mode = "k" })
+F.Carry = Carry
+
 function F.update(p, st, c, dt, crouch, dead, swing, bob, amount)
     local f = p.f3
     local t = P.game_time()
@@ -369,16 +421,38 @@ function F.update(p, st, c, dt, crouch, dead, swing, bob, amount)
         if every > 0 and t - (f.at or -10) < every then return end
     end
     f.at = t
+    -- 1.8.8: the friend wears their gas mask (" GM=1", user wish) - shown / hidden only when it changes
+    local mask = st.mask == true
+    if mask ~= (f.mask or false) then
+        f.mask = mask
+        for _, n in ipairs(F.MASK) do local a = get(p, n); if a then a:SetActorHiddenInGame(not mask) end end
+    end
     if not get(p, "handL") and (f.hand_tries or 0) < 6 and t >= (f.hand_next or 0) then
         f.hand_next = t + 2
         spawn_hands(p)
     end
     local ext, hand = p.ext or { L = 0, R = 0 }, p.hand or {}
-    local flying = ext.L > 0.002 or ext.R > 0.002
-    local key = ("%.1f %.1f %.1f %.1f %.2f %.2f %.2f %.1f %s %s %.3f %.3f %s %s %s %s"):format(c.x, c.y, c.z, c.yaw, swing, bob,
+    -- 1.8.8: how far each hand is in "carrying at rest" (0 .. 1, eased per frame): the friend carries a battery /
+    -- carryable on that hand (" LB=1") and the hand is back at their GrabPack (not flying out to fetch it)
+    local fdt = clamp(t - (f.kt or t), 0, 0.25)
+    f.kt = t
+    f.kc = f.kc or { L = 0, R = 0 }
+    for _, side in ipairs({ "L", "R" }) do
+        local tg = hand[side]
+        local want = 0
+        if tg and tg.bat and (ext[side] or 0) > 0.03 and not dead and st.x then
+            local dx, dy, dz = tg.x - st.x, tg.y - st.y, tg.z - st.z
+            if dx * dx + dy * dy + dz * dz < F.CARRY.near * F.CARRY.near then want = 1 end
+        end
+        local k0 = f.kc[side]
+        local k1 = k0 + (want - k0) * math.min(1, fdt * 12)
+        if math.abs(k1 - want) < 0.01 then k1 = want end
+        f.kc[side] = k1
+    end
+    local key = ("%.1f %.1f %.1f %.1f %.2f %.2f %.2f %.1f %s %s %.3f %.3f %s %s %s %s %.2f %.2f"):format(c.x, c.y, c.z, c.yaw, swing, bob,
         p.air or 0, p.aim or 0, tostring(crouch), tostring(dead), ext.L, ext.R,
         hand.L and ("%.0f,%.0f,%.0f"):format(hand.L.x, hand.L.y, hand.L.z) or "-", hand.R and ("%.0f,%.0f,%.0f"):format(hand.R.x, hand.R.y, hand.R.z) or "-",
-        T.hand .. T.wrist .. T.uarm .. F.ckey(hand.L) .. F.ckey(hand.R), tostring(f.hand_tries))
+        T.hand .. T.wrist .. T.uarm .. F.ckey(hand.L) .. F.ckey(hand.R), tostring(f.hand_tries), f.kc.L, f.kc.R)
     if key == f.key then return false end
     f.key = key
     local cy, sy = cos(rad(c.yaw)), sin(rad(c.yaw))
@@ -474,27 +548,34 @@ function F.update(p, st, c, dt, crouch, dead, swing, bob, amount)
     -- arms: holding the GrabPack forward like the Chapter 2 dummy; the forearms follow the look pitch
     local aim = clamp(p.aim or 0, -60, 60)
     local elev = rad(clamp(aim * 0.85 + air * 12 + (crouch and 12 or 0), -40, 60))     -- (crouching: hands a bit up)
-    local ce, se = cos(elev), sin(elev)
     local aex, aez = arm_elbow()
+    local carry = nil
     for _, s in ipairs({ { "L", -1 }, { "R", 1 } }) do
         local side, sg = s[1], s[2]
+        local kc = f.kc[side] or 0
         local shx, shy, shz = trunk(0, 21 * sg, 46 - HIP)
         -- the arm root turns the whole holding pose: up / down with the look pitch, a little swing when walking;
-        -- dead: stretched out above the head (= forward along the floor)
+        -- dead: stretched out above the head (= forward along the floor); carrying: held level (1.8.8)
         local a = dead and rad(90) or (elev + rad(swing * 0.10 * sg))
+        if kc > 0 then a = a + (rad(F.CARRY.elev) - a) * kc end
         if dead then shx = shx - 15 end                            -- (lying: lifted so the forearm rests on the floor)
         local dx, dz, ux, uz = cos(a), sin(a), -sin(a), cos(a)    -- the arm frame's forward / up in the figure
         root_at("arm" .. side, shx, shy, shz, dx, dz, ux, uz)
         local ey = shy + ARM_OUT * sg
         local ex, ez = shx + aex * dx + aez * ux, shz + aex * dz + aez * uz     -- the elbow (figure frame)
         -- the hand: upright in front of the launcher, palm forward (palm normal = mesh +Y, fingers = +Z);
-        -- launched: out at the sent position (eased by p.ext), palm first, on a cable from the launcher
+        -- launched: out at the sent position, palm first, on a cable from the launcher
         local fdx, fdy, fdz = D(dx, 0, dz)
         local fux, fuy, fuz = D(ux, 0, uz)
         local h = get(p, "hand" .. side)
         local rx, ry, rz = W(ex + dx * (FARM + T.wrist), ey, ez + dz * (FARM + T.wrist))
         local e, tg = ext[side] or 0, hand[side]
         local cab = get(p, "cable" .. side)
+        if kc > 0 and not dead then
+            -- 1.8.8: the battery is shown in front of THIS hand (F.carry_tick moves the friend's battery copy there)
+            carry = carry or { side = side, kc = kc, x = rx + cy * F.CARRY.fwd, y = ry + sy * F.CARRY.fwd, z = rz,
+                               yaw = c.yaw, syaw = st.yaw or c.yaw, sx = st.x, sy = st.y }
+        end
         if h then
             if f["hsc" .. side] ~= T.hand then
                 f["hsc" .. side] = T.hand
@@ -502,29 +583,39 @@ function F.update(p, st, c, dt, crouch, dead, swing, bob, amount)
             end
             local Yx, Yy, Yz, Zx, Zy, Zz = fdx, fdy, fdz, fux, fuy, fuz
             local hx2, hy2, hz2 = rx, ry, rz
+            -- 1.8.8: the cable's corners (the friend's real cable wraps around walls / poles: " LP="). Kept while
+            -- the hand flies back without news (the last ones the friend sent), so it returns the way it went
+            local cn = nil
+            if tg and e > 0.03 and not dead then
+                if st.hands and st.hands[side] then cn = tg.corners; f.cn[side] = cn else cn = f.cn[side] end
+            else
+                f.cn[side] = nil
+            end
+            local route = nil                                      -- launcher -> corners -> hand target
             if e > 0.002 and tg and not dead then
-                local tx, ty, tz = tg.x, tg.y, tg.z
-                if tg.bat then
-                    -- 1.8.7: carrying a battery: their hand's actor is inside the battery's grip - drawn there, it
-                    -- stuck out of the battery (user screenshots). Pulled back towards the launcher by F.BAT_BACK,
-                    -- so the palm lies on the battery's near side, as the carrier sees it.
-                    local bx, by, bz, bl = norm(rx - tx, ry - ty, rz - tz)
-                    local k = math.min(F.BAT_BACK, bl * 0.7)
-                    tx, ty, tz = tx + bx * k, ty + by * k, tz + bz * k
-                end
-                hx2, hy2, hz2 = rx + (tx - rx) * e, ry + (ty - ry) * e, rz + (tz - rz) * e
-                local vx, vy, vz, vl = norm(tg.x - rx, tg.y - ry, tg.z - rz)
-                if vl > 5 then
+                route = { { rx, ry, rz } }
+                for i, cp in ipairs(cn or {}) do if i <= F.CABLE_EXTRA then route[#route + 1] = cp end end
+                route[#route + 1] = { tg.x, tg.y, tg.z }
+                -- the flying hand moves ALONG the cable (around the corners, not through the wall): e of the way
+                local px, py, pz, seg_i = F.along(route, e)
+                hx2, hy2, hz2 = px, py, pz
+                route.upto = seg_i
+                local q = route[#route - 1]
+                local vx, vy, vz, vl = norm(tg.x - q[1], tg.y - q[2], tg.z - q[3])
+                if vl > 5 and kc < 0.5 then
                     -- palm along the flight, fingers as close to "up" as possible
                     Yx, Yy, Yz = vx, vy, vz
                     Zx, Zy, Zz = norm(-vz * vx, -vz * vy, 1 - vz * vz)
                     if Zz < 0.05 then Zx, Zy, Zz = fux, fuy, fuz end
                 end
+                if kc > 0 then                                     -- carrying at rest: back on the launcher
+                    hx2, hy2, hz2 = hx2 + (rx - hx2) * kc, hy2 + (ry - hy2) * kc, hz2 + (rz - hz2) * kc
+                end
             end
             local Xx, Xy, Xz = Yy * Zz - Yz * Zy, Yz * Zx - Yx * Zz, Yx * Zy - Yy * Zx      -- X = Y x Z
             place(h, hx2, hy2, hz2, rot_xz(Xx, Xy, Xz, Zx, Zy, Zz))
             if cab then
-                local out = e > 0.03 and tg ~= nil and not dead
+                local out = e > 0.03 and tg ~= nil and not dead and kc < 0.5
                 if out ~= (f.cable[side] or false) then f.cable[side] = out; cab:SetActorHiddenInGame(not out) end
                 -- 1.8.7: power in the friend's cable: a thick glowing blue beam like the game's (was a thin black
                 -- cable - user report); recoloured only on change, every piece's own material
@@ -533,14 +624,12 @@ function F.update(p, st, c, dt, crouch, dead, swing, bob, amount)
                     f.cable["beam" .. side] = beam
                     F.cable_look(p, side, beam)
                 end
-                -- 1.8.5: the cable over the friend's corners (power poles, hand launchers): launcher -> corners -> hand
+                -- the cable: launcher -> the corners the hand has already passed -> hand
                 local path = {}
-                if out then
+                if out and route then
                     local gfx, gfy, gfz = W(ex + dx * FARM, ey, ez + dz * FARM)
                     path[1] = { gfx, gfy, gfz }
-                    if e > 0.9 and tg.corners then
-                        for i, cp in ipairs(tg.corners) do if i <= F.CABLE_EXTRA then path[#path + 1] = cp end end
-                    end
+                    for i = 2, (route.upto or 1) do path[#path + 1] = route[i] end
                     path[#path + 1] = { hx2, hy2, hz2 }
                 end
                 for i = 0, F.CABLE_EXTRA do
@@ -563,7 +652,66 @@ function F.update(p, st, c, dt, crouch, dead, swing, bob, amount)
             end
         end
     end
+    Carry[p] = carry
     return true
+end
+
+-- 1.8.8: the battery a friend carries, shown in front of their figure's hand (C1). coop_ch3 moves our copy of it
+-- to the friend's world position every frame (DoorCls.bat_tick, " BT="); that position is in front of THEIR camera
+-- (where the game draws it at 0.3 scale), at full size it stuck through the figure's head and chest. This tick runs
+-- after coop_ch3's (registered later) and puts the battery where the figure holds it - blended by the carry factor,
+-- so it glides between the friend's real position (hand flying to fetch it) and the figure's hand. 1-2 engine calls
+-- per frame and carried battery, nothing while nobody carries one.
+local BatA = {}                     -- (kept for the unload handler; no wrappers are cached any more)
+F.BatA = BatA
+-- review 2026-12-07: found again by path + address every time (coop_ch3 DoorCls.fresh) - a cached wrapper of an
+-- actor whose sublevel streamed out is freed memory (IsValid on it crashed UE4SS before, see coop_ch3 header)
+local function bat_actor(id)
+    local objs = P.CH3 and P.CH3.Objs and P.CH3.Objs()
+    local o = objs and objs[id]
+    if not (o and o.path) then return nil end
+    local D = P.CH3.DoorCls
+    if D and D.fresh then return D.fresh(o) end
+    local a = StaticFindObject(o.path)
+    if not (a and a:IsValid()) or (o.addr and a:GetAddress() ~= o.addr) then return nil end
+    return a
+end
+local BT_PAT = " BT=(%-?[%d.]+),(%-?[%d.]+),(%-?[%d.]+),(%-?[%d.]+),(%-?[%d.]+),(%-?[%d.]+),(%S+)"
+function F.carry_tick()
+    if not next(Carry) or Game.loading then return end
+    for _, pl in pairs(P.Net and P.Net.players or {}) do
+        local s = pl.state
+        if type(s) == "string" and s:find(" BT=", 1, true) and s:match("^%S+ %S+ %S+ %S+ %S+ %d+ (%S+)") == Game.map then
+            -- (review: coop_ch3 sends several " BT=" per line since 1.8.8 - the carried one is the one nearest to a
+            -- carrying figure, not just the first)
+            local x, y, z, pt, yw, rl, id
+            local best, bd = nil, F.CARRY.match * F.CARRY.match
+            for x1, y1, z1, p1, w1, r1, i1 in s:gmatch(BT_PAT) do
+                local nx, ny = tonumber(x1), tonumber(y1)
+                if nx and ny then
+                    for _, cr in pairs(Carry) do
+                        local d = (cr.sx - nx) ^ 2 + (cr.sy - ny) ^ 2
+                        if d < bd then best, bd, x, y, z, pt, yw, rl, id = cr, d, nx, ny, tonumber(z1), p1, w1, r1, i1 end
+                    end
+                end
+            end
+            local a = best and bat_actor(id)
+            if a and not a:IsAttachedToHand() then
+                local k = best.kc
+                local bx, by, bz = best.x, best.y, best.z
+                if id:find("Battery", 1, true) then
+                    bz = bz + F.CARRY.up
+                else
+                    bx, by = bx + (F.CARRY.other_fwd - F.CARRY.fwd) * cos(rad(best.yaw)), by + (F.CARRY.other_fwd - F.CARRY.fwd) * sin(rad(best.yaw))
+                end
+                -- the battery keeps its turn relative to the friend's view; upright (their tilt is the camera pitch)
+                local fy = best.yaw + ((tonumber(yw) - best.syaw + 540) % 360) - 180
+                local dyaw = ((fy - tonumber(yw) + 540) % 360) - 180
+                a:K2_SetActorLocationAndRotation({ X = x + (bx - x) * k, Y = y + (by - y) * k, Z = z + (bz - z) * k },
+                    { Pitch = tonumber(pt) * (1 - k), Yaw = tonumber(yw) + dyaw * k, Roll = tonumber(rl) * (1 - k) }, false, {}, true)
+            end
+        end
+    end
 end
 
 -------------------------------------------------------------------------------------------- sending
@@ -613,14 +761,44 @@ local function scan_hands(pawn)
             if path and not path:find("Default__", 1, true) then
                 local l = a:K2_GetActorLocation()
                 local dx, dy, dz = l.X - pl.X, l.Y - pl.Y, l.Z - pl.Z
-                if dx * dx + dy * dy + dz * dz < 150 * 150 and not a:IsShootingForward() and not a:IsHolding() then
+                -- 1.8.8: a hand holding something next to us counts too if its gun says the side (after a hand
+                -- switch while carrying a battery the carrying hand was dropped: no " LB=1" any more)
+                local busy = a:IsShootingForward() or a:IsHolding()
+                local gun = try(function() return HS.gun_side(a) end)
+                if dx * dx + dy * dy + dz * dz < 150 * 150 and (not busy or gun) then
                     list[#list + 1] = { path = path, addr = a:GetAddress(), lat = dx * -sin(yr) + dy * cos(yr),
-                                        gun = try(function() return HS.gun_side(a) end),
-                                        gpath = try(function() return HS.gun_path(a) end) }
+                                        gun = gun, gpath = try(function() return HS.gun_path(a) end), a = a }
                 end
             end
         end
     end
+    -- 1.8.8: with more guns than slots (Rocket / Flare hand switched in) the unused hands still hang there,
+    -- hidden: one hand per gun side, the visible one
+    if #list > 2 then
+        -- (review: visible = one of its skeletal meshes is visible - K2_GetComponentsByClass, a UFunction; the
+        -- former read of a guessed member "Hand" is a property read that may not exist on every hand class)
+        local skc = obj("/Script/Engine.SkeletalMeshComponent")
+        for _, h in ipairs(list) do
+            local vis = skc == nil
+            if skc then
+                pcall(function()
+                    local cs = h.a:K2_GetComponentsByClass(skc) or {}
+                    for i = 1, #cs do
+                        local c = cs[i]:get()
+                        if c and c:IsValid() and c:IsVisible() == true then vis = true; break end
+                    end
+                end)
+            end
+            h.vis = vis
+        end
+        local by = {}
+        for _, h in ipairs(list) do
+            if h.gun and (not by[h.gun] or (h.vis and not by[h.gun].vis)) then by[h.gun] = h end
+        end
+        list = {}
+        for _, sd in ipairs({ "L", "R" }) do if by[sd] and by[sd].vis then list[#list + 1] = by[sd] end end
+    end
+    for _, h in ipairs(list) do h.a = nil end                -- (never keep a wrapper: HS.list lives on)
     -- 1.8.4: sides by ORDER (the hand more to the left = L) and only for two resting hands clearly apart - the
     -- old per-hand test ran right at a load / respawn, when both hands could sit on one side: then both were
     -- labelled the same and a friend saw the wrong hand fly (bug report: "hands swapped"). Else: try again later.
@@ -653,24 +831,31 @@ function F.wire_corners(e, a, l)
     if not (sp and sp:IsValid() and sp:GetAddress() == w.saddr) then
         sp = nil
         if t < (w.next or 0) then return nil end
-        w.next = t + 3                                        -- (a full spline search is costly: rarely - review)
-        if not w.gaddr then                                   -- this hand's gun (once per world)
+        -- 1.8.8: the spline is looked up on the gun itself (AActor::K2_GetComponentsByClass(class), 1 param) - one
+        -- engine call, so it can be retried 4x a second. The old search over ALL SplineComponents of the world ran
+        -- at most every 3 s: the gun makes a new spline for every shot, so most shots never sent their corners and
+        -- the friend's cable went straight through the walls (C2)
+        w.next = t + 0.25
+        local g = w.gpath and StaticFindObject(w.gpath)
+        if not (g and g:IsValid() and g:GetAddress() == w.gaddr) then
+            g = nil
             local ha = a:GetAddress()
-            for _, g in ipairs(FindAllOf("WireGunPrototype") or {}) do
-                if g:IsValid() then
-                    local h = g:GetHand()
-                    if h and h:IsValid() and h:GetAddress() == ha then w.gaddr = g:GetAddress(); break end
+            for _, gg in ipairs(FindAllOf("WireGunPrototype") or {}) do          -- (2-3 objects: cheap)
+                if gg:IsValid() then
+                    local h = gg:GetHand()
+                    if h and h:IsValid() and h:GetAddress() == ha then g = gg; break end
                 end
             end
-            if not w.gaddr then return nil end
+            if not g then w.next = t + 3; return nil end
+            w.gpath, w.gaddr = fullpath(g), g:GetAddress()
         end
-        for _, c in ipairs(FindAllOf("SplineComponent") or {}) do
-            if c:IsValid() then
-                local o = c:GetOwner()
-                if o and o:IsValid() and o:GetAddress() == w.gaddr then
-                    w.spath, w.saddr, sp = fullpath(c), c:GetAddress(), c
-                    break
-                end
+        local cls = obj("/Script/Engine.SplineComponent")
+        if not cls then return nil end
+        for _, it in ipairs(g:K2_GetComponentsByClass(cls) or {}) do
+            local c = it:get()
+            if c and c:IsValid() then
+                w.spath, w.saddr, sp = fullpath(c), c:GetAddress(), c
+                break
             end
         end
         if not sp then return nil end
@@ -742,10 +927,138 @@ function F.hand_tokens()
     end
     return out
 end
+-- 1.8.8: " GM=1" while we wear the gas mask (APrototypeCharacter::bGasMaskOn; checked once a second is plenty)
+F.mask_at, F.mask_on = -10, false
+function F.mask_token()
+    local t = P.game_time()
+    if t - F.mask_at >= 1 then
+        F.mask_at = t
+        local pawn = Game.pawn
+        F.mask_on = valid(pawn) and not Game.dead and pawn.bGasMaskOn == true
+    end
+    return F.mask_on and " GM=1" or ""
+end
+-- 1.8.8 (C3): which GrabPack hands we have on right now (blue / green / purple Rocket / Flare ...): the meshes and
+-- materials of the pawn's first-person hands SK_LeftHand / SK_RightHand (APrototypeCharacter; checked live: CycleGuns
+-- swaps SK_RightHand to SK_GrabpackHand_Rocket + MI_BaseHand_Purple / MI_RocketHand, hidden while that slot has no
+-- hand). " HK=<L>|<R>", each "mesh;mat0,mat1" (names in the GrabPack hand folders, else the full object path; "-" =
+-- hidden). Read twice a second (4-6 engine calls). The friend's figure used to show the VIEWER's own hands - only
+-- refreshed at a level load.
+local HK_MESH, HK_MAT = "/Game/World/Characters/GrabpackHand/Meshes/", "/Game/World/Characters/GrabpackHand/Materials/"
+local function asset_name(o, dir)
+    local full = fullpath(o)
+    if not full then return nil end
+    local pkg, name = full:match("^(.-)%.([^%.:]+)$")
+    if pkg and pkg == dir .. name then return name end
+    return full
+end
+local function hand_look(c)
+    -- (review 2026-12-07: NOT by visibility - the first-person hand is hidden while that hand is shot out / holds
+    -- something; "-" then hid the friend's figure hand during every flight and the HK change reset the own-hand
+    -- list on every shot (the rescan then found only the resting hand: the flying one was no longer sent))
+    if not (c and c:IsValid()) then return "-" end
+    local m = c:GetSkeletalMeshAsset()
+    local mn = m and m:IsValid() and asset_name(m, HK_MESH)
+    if not mn then return "-" end
+    local mats = {}
+    local k = math.min(tonumber(c:GetNumMaterials()) or 0, 4)
+    for i = 0, k - 1 do
+        local mt = c:GetMaterial(i)
+        -- a dynamic instance (green hand: tint changes) lives only in that game: its parent asset is sent
+        if mt and mt:IsValid() and mt:GetClass():GetFName():ToString() == "MaterialInstanceDynamic" then mt = mt.Parent end
+        mats[#mats + 1] = (mt and mt:IsValid() and asset_name(mt, HK_MAT)) or "?"
+    end
+    return mn .. ";" .. table.concat(mats, ",")
+end
+F.look_at, F.look_v = -10, ""
+function F.look_token()
+    local t = P.game_time()
+    if t - F.look_at >= 0.5 then
+        F.look_at = t
+        local pawn = Game.pawn
+        local v = ""
+        if valid(pawn) and not Game.dead then
+            local ok, l, r = pcall(function() return hand_look(pawn.SK_LeftHand), hand_look(pawn.SK_RightHand) end)
+            if ok then v = " HK=" .. l .. "|" .. r end
+        end
+        -- another hand MESH on the gun (not just other materials): the flying-hand list (one WiredHand per gun)
+        -- is found again
+        local mk = v:gsub(";[^|]*", "")
+        if mk ~= F.look_mk and F.look_v ~= "" then
+            HS.list, HS.tries, HS.next = nil, 0, t + 0.3
+            for k in pairs(WS) do WS[k] = nil end
+        end
+        F.look_v, F.look_mk = v, mk
+    end
+    return F.look_v
+end
+-- receiver: the friend's " HK=" applied to their figure's hands when it changes (assets that aren't loaded in our
+-- game can't be loaded in CH3 - then the hand keeps its look and it is tried again later)
+local function find_asset(n, dir)
+    if n:find("/", 1, true) then return obj(n) end
+    return obj(dir .. n .. "." .. n)
+end
+function F.apply_look(p, hk)
+    local f = p.f3
+    local L, R = hk:match("^([^|]*)|(.*)$")
+    local done = true
+    for side, spec in pairs({ L = L, R = R }) do
+        local h = get(p, "hand" .. side)
+        local c = h and h.SkeletalMeshComponent
+        if c and c:IsValid() and spec and spec ~= f["hk" .. side] then
+            if spec == "-" then
+                h:SetActorHiddenInGame(true)
+                f["hk" .. side] = spec
+            else
+                local mn, ms = spec:match("^([^;]+);?(.*)$")
+                local mesh = mn and find_asset(mn, HK_MESH)
+                if mesh then
+                    if c:GetSkeletalMeshAsset() ~= mesh then c:SetSkeletalMeshAsset(mesh) end
+                    local i = 0
+                    for mt in (ms or ""):gmatch("[^,]+") do
+                        local m = mt ~= "?" and find_asset(mt, HK_MAT)
+                        if m then c:SetMaterial(i, m) end
+                        i = i + 1
+                    end
+                    h:SetActorHiddenInGame(false)
+                    f["hk" .. side] = spec
+                    log("figure: friend's %s hand -> %s", side, mn)
+                else
+                    done = false
+                end
+            end
+        end
+    end
+    return done
+end
+function F.look_tick()
+    local t = P.game_time()
+    if t < (F.look_next or 0) or not next(Figs) or Game.loading then return end
+    F.look_next = t + 0.25
+    for p in pairs(Figs) do
+        local st, f = p.tgt, p.f3
+        if st and st.x and f and t >= (f.hk_retry or 0) then
+            for _, pl in pairs(P.Net and P.Net.players or {}) do
+                local s = pl.state
+                if type(s) == "string" then
+                    local x, y = s:match("^(%S+) (%S+)")
+                    if tonumber(x) == st.x and tonumber(y) == st.y then
+                        local hk = s:match(" HK=(%S+)")
+                        if hk and hk ~= f.hk then
+                            if F.apply_look(p, hk) then f.hk = hk else f.hk_retry = t + 3 end
+                        end
+                        break
+                    end
+                end
+            end
+        end
+    end
+end
 if F.on and not P.Fig3_hooked then                -- (once: a reloaded file (dev) keeps the same handlers)
     P.Fig3_hooked = true
-    table.insert(P.Handlers.state, function() local f = P.Fig3; return f and f.on and f.hand_tokens() or "" end)
-    table.insert(P.Handlers.unload, function() local f = P.Fig3; if f and f.HS then f.HS.list, f.HS.tries, f.HS.next = nil, 0, 0 end; if f and f.WS then for k in pairs(f.WS) do f.WS[k] = nil end end end)
+    table.insert(P.Handlers.state, function() local f = P.Fig3; return f and f.on and (f.hand_tokens() .. f.mask_token() .. f.look_token()) or "" end)
+    table.insert(P.Handlers.tick, function() local f = P.Fig3; if f and f.carry_tick then f.carry_tick() end; if f and f.look_tick then f.look_tick() end end)   -- (main pcalls handlers)
+    table.insert(P.Handlers.unload, function() local f = P.Fig3; if f and f.HS then f.HS.list, f.HS.tries, f.HS.next = nil, 0, 0 end; if f and f.WS then for k in pairs(f.WS) do f.WS[k] = nil end end; if f and f.BatA then for k in pairs(f.BatA) do f.BatA[k] = nil end end; if f and f.Carry then for k in pairs(f.Carry) do f.Carry[k] = nil end end end)
 end
 
 log("Chapter 3 figure: %s", F.on and "on" or "off (config ch3_figure=false)")

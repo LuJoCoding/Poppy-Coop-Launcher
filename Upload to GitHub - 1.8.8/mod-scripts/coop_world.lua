@@ -18,6 +18,11 @@
 ]]
 local P = _G.PoppyCoop
 local Coop, Net, Game, Config, log, valid, try = P.Coop, P.Net, P.Game, P.Config, P.log, P.valid, P.try
+-- 1.8.8: every member name built at run time (event / function names from the network, names read from the engine)
+-- goes through nm() before it is used on an engine object: UE4SS keeps a pointer into the Lua string in its name
+-- cache, a freed name crashed the game later (CH2 UE4SS+0x44c12b, see main.lua SafeUE.nm). (no new local here:
+-- a field of P, coop_world.lua is at Lua's 200-locals limit)
+P.nm = P.nm or function(s) return s end
 
 local SYNC_ACT = Config.sync_activations ~= false
 -- Chapter 1 roll-up doors (EventRaiseLowerDoors_C: behind hand scanners, two-hand pads, power room). They are
@@ -184,7 +189,7 @@ local claim_levels   -- forward declaration (levels section): claim_levels({name
 -- read a TArray<FName/FString> property as a list of strings (anything else is ignored)
 local function name_array(obj, prop)
     local out = {}
-    local arr = try(function() return obj[prop] end)
+    local arr = try(function() return obj[P.nm(prop)] end)
     if not arr then return out end
     local okt, t = pcall(function() return arr:type() end)
     if not okt or t ~= "TArray" then return out end
@@ -239,7 +244,7 @@ local function encode_struct(v)
         local name, t = f[1], f[2]
         if t == "BoolProperty" or NUMERIC_T[t] or t == "StrProperty" or t == "NameProperty" or t == "TextProperty"
             or t == "ObjectProperty" or t == "ClassProperty" then
-            local okv, fv = pcall(function() return v[name] end)
+            local okv, fv = pcall(function() return v[P.nm(name)] end)
             if okv then
                 local tok = encode_value(fv, true)
                 if tok then parts[#parts + 1] = esc_all(name) .. "=" .. esc_all(tok) end
@@ -522,7 +527,7 @@ end
 
 local function is_blank(sv, keys)
     for k, want in pairs(keys) do
-        local ok, cur = pcall(function() return sv[k] end)
+        local ok, cur = pcall(function() return sv[P.nm(k)] end)
         if not ok then return false end
         if type(want) == "string" then
             local s = cur
@@ -541,13 +546,13 @@ local function patch_struct_entry(obj, fields)
     local patched = 0
     for _, an in ipairs(names) do
         pcall(function()
-            local arr = obj[an]
+            local arr = obj[P.nm(an)]
             local num = arr:GetArrayNum()
             for i = num, 1, -1 do            -- newest entries are at the end
                 local sv = arr[i]
                 if sv and is_blank(sv, fields) then
                     for k, v in pairs(fields) do
-                        local okf, e = pcall(function() sv[k] = v end)
+                        local okf, e = pcall(function() sv[P.nm(k)] = v end)
                         if not okf then trace("  fill %s[%d].%s failed: %s", an, i, tostring(k), tostring(e)) end
                     end
                     patched = patched + 1
@@ -574,7 +579,7 @@ local function param_count(obj, fnname)
     if c ~= nil then return c or nil end
     local n
     local ok = pcall(function()
-        local f = obj[fnname]
+        local f = obj[P.nm(fnname)]
         local k = 0
         f:ForEachProperty(function(prop)
             local flags = prop:GetPropertyFlags()
@@ -626,6 +631,7 @@ call_with = function(obj, fnname, argstr)
     if BadCall[ckey] then return "skip" end
     BadCall.pending = ckey
     replaying = replaying + 1
+    P.nm(fnname)
     local ok, err = pcall(function() obj[fnname](obj, table.unpack(args, 1, n)) end)
     replaying = replaying - 1
     BadCall.pending = nil
@@ -641,6 +647,7 @@ end   -- do (call_with)
 -- "Force Door Open" on every leaf is idempotent (also fine on an already open door / after a reload),
 -- and it opens key-locked doors without using up this player's own key.
 local function call_any(obj, fn)
+    P.nm(fn)
     replaying = replaying + 1
     local ok = pcall(function() obj[fn](obj) end)
     if not ok then ok = pcall(function() obj[fn](obj, true) end) end
@@ -1188,6 +1195,9 @@ local REMAP = {
     OpenVentDoor_C = { ["Open Door"] = "Open Door" },
     -- Make-A-Friend: a lever opens its toy tube, which then sends the parts down the track
     BP_ToyTube_C = { ["Open Container Door"] = "Open Container Door" },
+    -- 1.8.8 (sync census): power room - the cover in front of the breakers a player tears off with the hand falls
+    -- off for the friends too (ActivateDoorPhysics, no params: the cover drops to the floor, verified live 2026-12-03)
+    BreakerDoor_BP_C = { ActivateDoorPhysics = "ActivateDoorPhysics" },
 }
 local function short_class(cname) return cname and cname:match("([^%.]+)$") end
 local REMAP_TARGETS = {}
@@ -1336,6 +1346,7 @@ local function share(e)
     if e.kind == "act" and not CP_FNS[e.fn] then FrameQ[#FrameQ + 1] = e; return end
     share_now(e)
 end
+P.dev_share = share      -- (dev exec tests: send an event as if it happened here)
 local function flush_shares()
     if #FrameQ == 0 then return end
     local q = FrameQ
@@ -1725,7 +1736,7 @@ local function hook_pickup_components(actor, cls, cname)
         end
     end) end)
     for _, n in ipairs(props) do
-        local comp = try(function() return actor[n] end)
+        local comp = try(function() return actor[P.nm(n)] end)
         if valid(comp) then
             local ccls = try(function() return comp:GetClass() end)
             if valid(ccls) then hook_class(ccls, true) end

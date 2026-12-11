@@ -12,7 +12,7 @@
   Console (F10):  coop_status | coop_host [name] | coop_join <ip[:port]> [name] | coop_off
 ]]
 
-local VERSION = "1.8.7"   -- 1.8.0: CH3 checkpoints by story order (higher id = further), map auto brightness no longer reads pixels every capture (CH1/CH2 lag spikes), CH3 friend figure parts set only when moved, crash report version/log; 1.7.9: launcher map options (map_hz, map_res), 60 fps limit removed; 1.7.8: minimap (radar, key N, launcher switch), friend-frozen message, failed hooks never retried (UE4SS stack); 1.7.7: CH2 freezes (hooks spread, fewer), levers, button presses, catch-up kept at start, out-of-bounds, broken settings save, light repair; 1.7.5: Chapter 5 world sync (MushyMeow: levers, valves, scanners, doors, story progress), friend figures + colours in CH3-5, call param-count check, census speed-up; 1.7.4: CH1 tapes + VHS players shared, two-hand scanners, settings check with friends, start banner, F6 debounce; 1.7.3: CH1 power puzzles live only (teleport back), MAF levers pulled, hallway+storage loaded for friends, bg_levels off in CH1; 1.7.2: launcher update list, friends invite + direct join; 1.7.1: CH1 area loading shared again, Huggy chase start local, load-time level events not shared (teleports), breakers (blue + inventory), pickups verified; 1.7.0: CH1 MAF tubes, no door-close/streaming sharing, spawned pickups, team hands, flashlight key F, local host auto-join, crouch figure, world-reload crash; 1.6.9: CH1 Load Game -> team checkpoint, breaker colours, Huggy key + pickups gone for all (also speedrun), MAF vent door; CH2 hook crash fix; 1.6.8: CH1 Storage breakers synced (layout + pickups), GrabPack box not synced; 1.6.7: CH1 crash at the Steam Hallway (Storage loading): level slots by path, assets re-found; 1.6.6: CH1 power room short circuit + power puzzle sync, stale part crash; 1.6.5: CH1 crash on area streaming, scanner sync with power, New Game resets poses, CH2 furnace doors; 1.6.4: crash fixes on level changes, CH1 hand scanners live, code door, New Game; 1.5.6: Chapter 1 speedrun mode, shared checkpoints (Load Game -> furthest), keys and doors fixed; 1.5.5: merge of 1.5.0 (ch3-5 experimental, several games per PC) with chat menu/text boxes/solid friends/commands; 1.4.9: status key F11 (F10 is the console); 1.4.8: level-script lever sync, checkpoint follow, census perf, CH2 hand pose; 1.4.1: scan performance; 1.4.0: Launcher 3, CH2 props/minigames; 1.3.5: Chapter 1 pose/puzzle sync, crash fixes for streamed-out levels
+local VERSION = "1.8.8"   -- 1.8.8 (test build 2026-12-08, unreleased): playtest fixes (crashes CH1-3, CH3 sync: scanners, batteries, toy cars, turrets, poles, teddy, Miss Delight, hand switch, battery hand); 1.8.0: CH3 checkpoints by story order (higher id = further), map auto brightness no longer reads pixels every capture (CH1/CH2 lag spikes), CH3 friend figure parts set only when moved, crash report version/log; 1.7.9: launcher map options (map_hz, map_res), 60 fps limit removed; 1.7.8: minimap (radar, key N, launcher switch), friend-frozen message, failed hooks never retried (UE4SS stack); 1.7.7: CH2 freezes (hooks spread, fewer), levers, button presses, catch-up kept at start, out-of-bounds, broken settings save, light repair; 1.7.5: Chapter 5 world sync (MushyMeow: levers, valves, scanners, doors, story progress), friend figures + colours in CH3-5, call param-count check, census speed-up; 1.7.4: CH1 tapes + VHS players shared, two-hand scanners, settings check with friends, start banner, F6 debounce; 1.7.3: CH1 power puzzles live only (teleport back), MAF levers pulled, hallway+storage loaded for friends, bg_levels off in CH1; 1.7.2: launcher update list, friends invite + direct join; 1.7.1: CH1 area loading shared again, Huggy chase start local, load-time level events not shared (teleports), breakers (blue + inventory), pickups verified; 1.7.0: CH1 MAF tubes, no door-close/streaming sharing, spawned pickups, team hands, flashlight key F, local host auto-join, crouch figure, world-reload crash; 1.6.9: CH1 Load Game -> team checkpoint, breaker colours, Huggy key + pickups gone for all (also speedrun), MAF vent door; CH2 hook crash fix; 1.6.8: CH1 Storage breakers synced (layout + pickups), GrabPack box not synced; 1.6.7: CH1 crash at the Steam Hallway (Storage loading): level slots by path, assets re-found; 1.6.6: CH1 power room short circuit + power puzzle sync, stale part crash; 1.6.5: CH1 crash on area streaming, scanner sync with power, New Game resets poses, CH2 furnace doors; 1.6.4: crash fixes on level changes, CH1 hand scanners live, code door, New Game; 1.5.6: Chapter 1 speedrun mode, shared checkpoints (Load Game -> furthest), keys and doors fixed; 1.5.5: merge of 1.5.0 (ch3-5 experimental, several games per PC) with chat menu/text boxes/solid friends/commands; 1.4.9: status key F11 (F10 is the console); 1.4.8: level-script lever sync, checkpoint follow, census perf, CH2 hand pose; 1.4.1: scan performance; 1.4.0: Launcher 3, CH2 props/minigames; 1.3.5: Chapter 1 pose/puzzle sync, crash fixes for streamed-out levels
 local UEHelpers = require("UEHelpers")
 
 -- Crash fix (2026-11-16): UE4SS's UEHelpers caches the PlayerController across level loads and then calls
@@ -64,6 +64,39 @@ function SafeUE.world()
     if ok and w and w:IsValid() then return w end
     return nil
 end
+-- 1.8.8 (crash fix, CH2 ACCESS_VIOLATION in UE4SS+0x44c12b - 8 of 8 CH2 reports 2026-12-06/07, the same signature
+-- since 1.6.7): UE4SS 3.0.1 converts every member name used on an engine object (obj.Name, obj[name], obj:Fn())
+-- through a global cache keyed by a std::string_view that points INTO THE LUA STRING (disassembly: FNV-1a hash,
+-- bucket walk, memcmp against the stored pointer). A name built at run time ("L" .. " Rope Electricity Travel",
+-- event names from the network, names read from the engine) is freed by Lua's garbage collector -> the cache keeps
+-- a dangling pointer and a later lookup compares against freed memory -> crash. Every such name goes through
+-- SafeUE.nm(): the first string object of each name is kept alive for the whole session (names are few).
+-- 1.8.8 (CH3 test crash 0xe06d7363 = std::bad_function_call, 2026-12-07 17:59 + 19:50): in UE4SS 3.0.1 the FIRST
+-- ExecuteInGameThread call of a mod appends that mod's callback to UE4SS's global ProcessEvent pre-callback vector
+-- (no lock). Done from the async thread (ExecuteWithDelay / LoopAsync) while the game thread walks that vector in
+-- its ProcessEvent detour -> the vector reallocates under it -> empty std::function called -> crash. So the
+-- registration happens once, here, at mod start - never later from an async thread.
+if ExecuteInGameThread then pcall(ExecuteInGameThread, function() end) end
+SafeUE.names = {}
+function SafeUE.nm(s)
+    if s ~= nil and SafeUE.names[s] == nil then SafeUE.names[s] = true end
+    return s
+end
+-- 1.8.8: the Unreal Engine version of THIS game build (Chapter 1 exists as UE 4.26 = v1.1, 4.27 and 5.2 = v1.3):
+-- functions and properties that differ between engines are chosen by it, not by the chapter number (a CH1 4.27
+-- player crashed: TextStyle exists only in UE5, the failed read leaked the C stack every 2 s - 0xe06d7363)
+function SafeUE.engine()
+    if SafeUE.ue then return SafeUE.ue[1], SafeUE.ue[2] end
+    local okv, ma, mi = pcall(function() return UnrealVersion.GetMajor(), UnrealVersion.GetMinor() end)
+    if not (okv and tonumber(ma)) then
+        -- (no UnrealVersion: World Partition only exists in UE5)
+        -- (pcall here: try/valid are declared further down in this file)
+        local okw, isv = pcall(function() local w = StaticFindObject("/Script/Engine.WorldPartition"); return w ~= nil and w:IsValid() end)
+        ma, mi = (okw and isv) and 5 or 4, 0
+    end
+    SafeUE.ue = { tonumber(ma) or 4, tonumber(mi) or 0 }
+    return SafeUE.ue[1], SafeUE.ue[2]
+end
 UEHelpers.GetPlayerController = SafeUE.player_controller   -- also used by coop_world / coop_extra (same Lua state)
 UEHelpers.GetWorld = SafeUE.world
 UEHelpers.GetWorldContextObject = SafeUE.player_controller
@@ -71,7 +104,15 @@ UEHelpers.GetWorldContextObject = SafeUE.player_controller
 ------------------------------------------------------------------------ util
 local function log(fmt, ...)
     local ok, s = pcall(string.format, fmt, ...)
-    print("[PoppyCoop] " .. (ok and s or tostring(fmt)) .. "\n")
+    if not ok then
+        -- 1.8.8: the format itself failed - this happens when UE4SS has leaked Lua's C stack (every further C call
+        -- fails with "C stack overflow"). Before, only the raw format was printed ("tick error: %s", 1800 times in
+        -- a CH1 player log) and the real error was lost. Now the arguments are appended as they are.
+        local t, msg = { ... }, tostring(fmt)
+        for i = 1, select("#", ...) do msg = msg .. " | " .. tostring(t[i]) end
+        s = msg .. " [log: " .. tostring(s) .. "]"
+    end
+    print("[PoppyCoop] " .. s .. "\n")
 end
 local function valid(o)
     if o == nil then return false end
@@ -687,8 +728,12 @@ local function scan_hands(pawn)
         log("grabpack hands: %d found, %d owned by you%s", #all, #mine, #mine == 0 and " (using nearest)" or "")
     end
 end
-local CH2_HANDS = { { tag = "L", ext = "Extended Hand L", obj = "Extendo Hand L" },
-                    { tag = "R", ext = "Extended HandR", obj = "Extendo Hand R" } }
+-- (1.8.8: every property name is a fixed string here - built at run time with "..", the names left dangling
+-- pointers in UE4SS's member-name cache once Lua freed them: the CH2 crash at UE4SS+0x44c12b, see SafeUE.nm)
+local CH2_HANDS = { { tag = "L", ext = "Extended Hand L", obj = "Extendo Hand L", rope = "ExtendoRope L",
+                      el = "L Rope Electricity Travel", eli = "L In Rope Electricity Travel" },
+                    { tag = "R", ext = "Extended HandR", obj = "Extendo Hand R", rope = "ExtendoRope R",
+                      el = "R Rope Electricity Travel", eli = "R In Rope Electricity Travel" } }
 -- Chapter 2 hands (like Chapter 1): the flying part of an ExtendoHand is its "Hand Rig" - the same handL_rig
 -- mesh the figure carries - played by a single-node animation (open, grab...). Sent: the rig's world
 -- position + rotation (L=x,y,z,pitch,yaw,roll,scale,...) and the animation asset + position (LA=path,pos*1000).
@@ -720,8 +765,8 @@ local function h2_pose_job()
 end
 -- the real cable (Extendo_Rope "Rope Points Array": launcher end, corners it wraps around, hand end): only the
 -- corners are sent - points near the launcher or the hand are left out
-function H2.rope_corners(pawn, tag, hand)
-    local r = try(function() local x = pawn["ExtendoRope " .. tag]; return x:IsValid() and x or nil end)
+function H2.rope_corners(pawn, h, hand)
+    local r = try(function() local x = pawn[h.rope]; return x:IsValid() and x or nil end)
     if not r then return nil end
     local pts = {}
     pcall(function()
@@ -762,11 +807,11 @@ local function hand_tokens_ch2(pawn, loc)
                             math.floor(hr.Pitch + 0.5), math.floor(hr.Yaw + 0.5), math.floor(hr.Roll + 0.5), math.floor(math.abs(sc.X) * 1000 + 0.5))
                         local pose = H2.pose[h.tag]
                         if pose then out = out .. (" %sA=%s"):format(h.tag, pose) end
-                        local corners = H2.rope_corners(pawn, h.tag, hl)
+                        local corners = H2.rope_corners(pawn, h, hl)
                         if corners then out = out .. (" %sP=%s"):format(h.tag, corners) end
                         -- power flowing through the cable (green hand carrying electricity)
-                        local el = (tonumber(try(function() return pawn[h.tag .. " Rope Electricity Travel"] end)) or 0)
-                            + (tonumber(try(function() return pawn[h.tag .. " In Rope Electricity Travel"] end)) or 0)
+                        local el = (tonumber(try(function() return pawn[h.el] end)) or 0)
+                            + (tonumber(try(function() return pawn[h.eli] end)) or 0)
                         if el > 0.01 then out = out .. (" %sE=1"):format(h.tag) end
                         any = true
                     else
@@ -1850,7 +1895,7 @@ local function parse_state(s)
         end
     end
     return { x = tonumber(x), y = tonumber(y), z = tonumber(z), yaw = tonumber(yaw), pitch = tonumber(pitch),
-             flags = tonumber(flags), map = map, color = colour, hands = hands,
+             flags = tonumber(flags), map = map, color = colour, hands = hands, mask = s:find(" GM=1", 1, true) ~= nil,
              cp = tonumber(s:match(" C=(%-?%d+)")),         -- checkpoint the sender's world is at (coop_world)
              base = s:match(" B=([%w_:]+),%-?%d+"), bdz = tonumber(s:match(" B=[%w_:]+,(%-?%d+)")) }   -- (coop_ch3 platforms)
 end
@@ -3100,6 +3145,10 @@ end
 function Ping.spectate_tick()
     if Config.spectate == false or Config.spectate == "false" then return end
     if not Game.dead then Ping.spectate_end(); return end
+    -- round 8: no spectator camera where a module says so (CH3 Final / CatNap fight: the game's own death flow
+    -- must reload the checkpoint - b7 runs 2 + 6 stayed in spectate with the fight running; coop_boss3)
+    local PC0 = _G.PoppyCoop
+    if PC0 and PC0.no_spectate and PC0.no_spectate() then Ping.spectate_end(); return end
     local sp = Ping.spec
     if not sp then sp = { t0 = game_time }; Ping.spec = sp end
     if game_time - sp.t0 < 1.5 then return end            -- let the death animation play first
@@ -3533,6 +3582,36 @@ local function hook_tick()
                         hook_hands()
                         run_once()
                     end
+                    -- H3 (review 2026-12-07, UNTESTED -> config "pause_driver": true to try): since the async loop
+                    -- stops for good, nothing drives the mod tick while hands + HUD don't tick (pause menu,
+                    -- cutscenes). Pause/subtitle widgets tick there: find their class once it exists (from a normal
+                    -- tick, every 5 s, by short class name - the folder path is unknown) and drive Late.drive
+                    -- from its Tick too. run_once keeps it at one mod tick per engine frame.
+                    if Config.pause_driver == true or Config.pause_driver == "true" then
+                        local AUX = { "BPW_PauseMenu_C", "BPW_Pause_C", "BPW_PlaytimeSubtitles_C" }
+                        local aux_done, aux_at = {}, -100
+                        Late.aux = function()
+                            local t = os.clock()
+                            if t - aux_at < 5 then return end
+                            aux_at = t
+                            for _, cn in ipairs(AUX) do
+                                if not aux_done[cn] then
+                                    local o = try(FindFirstOf, cn)
+                                    local cls = valid(o) and try(function() return o:GetClass():GetFullName() end)
+                                    local path = cls and cls:match("^%S+%s+(/%S+)$")
+                                    local fn = path and path .. ":Tick"
+                                    if fn and valid(try(StaticFindObject, fn)) then
+                                        aux_done[cn] = true
+                                        local ok, err = pcall(RegisterHook, fn, function() pcall(Late.drive) end)
+                                        log("chapter 3: extra mod-tick driver %s: %s", fn, ok and "on" or ("FAILED " .. tostring(err)))
+                                    elseif path then
+                                        aux_done[cn] = true   -- widget has no Event Tick: nothing to hook
+                                        log("chapter 3: %s has no Tick", cn)
+                                    end
+                                end
+                            end
+                        end
+                    end
                 end
                 frame = function(now)
                         -- the same world check as the player tick: after a level change the friend figures
@@ -3541,6 +3620,7 @@ local function hook_tick()
                         if Game.world_check and not Game.world_check() then return end
                         if not SafeUE.world() then return end   -- no world yet (map is loading)
                         if CHAPTER == 3 and not Late.hooked then late_hook() end   -- (offline too)
+                        if Late.aux then pcall(Late.aux) end
                         now = now or realtime()
                         local dt = now - last
                         if dt == 0 then return end            -- same frame: never run twice
@@ -3569,6 +3649,16 @@ local function hook_tick()
                 -- experimental chapters: 60 Hz as before (once per engine frame).
                 LoopAsync(16, function()
                     if busy then return false end
+                    -- 1.8.8: Chapter 3 - once BOTH game-thread drivers are on (hands' tick + late widget tick) the
+                    -- async loop ends for good. Each pass ran Lua on UE4SS's async thread 60 times a second for the
+                    -- whole session; the CH3 crash of 2026-12-06 20:07 (and CH2 1.8.3 / CH3 1.8.4 reports with the
+                    -- same signature: ACCESS_VIOLATION 0x10 at UE4SS+0xb8820c) is UE4SS's lua_instances map read
+                    -- while it changed - CH2 never showed it again after its async pause poll was removed (1.8.5).
+                    -- (While neither hands nor HUD tick - cutscenes - the mod tick waits for them.)
+                    if CHAPTER == 3 and F3.hand_on and Late.hooked then
+                        if not F3.async_off then F3.async_off = true; log("chapter 3: async fallback loop stopped (hands + widget tick on)") end
+                        return true
+                    end
                     if CHAPTER == 3 and (F3.hand_on or Late.hooked) then
                         local t = os.clock()
                         if t - math.max(F3.hand_at, F3.drive_at) < 0.5 then return false end
@@ -4060,7 +4150,7 @@ log("v%s loaded from %s | chapter %d%s | window %d | mode=%s name=%s host=%s:%d"
 
 -- Expose for sibling modules (doors/puzzles etc. live in separate files)
 _G.PoppyCoop = { KB = KB, TARGET_RGB = TARGET_RGB, net_now = function() net_poll(nil) end, PingList = function() return Ping.list end, assets_changed = Game.assets_changed, crumb = crumb, late = late, Late = Late, Coop = Coop, Net = Net, Game = Game, Config = Config, log = log, valid = valid, try = try, CHAPTER = CHAPTER, load_async = load_async,
-                 Handlers = Handlers, MOD_DIR = MOD_DIR, Puppets = Puppets, Perf = Perf, Tint = Tint, G1A = G1A, SafeUE = SafeUE, G1_SHIFT = G1_SHIFT, M1_GRIP = M1_GRIP, G1_TIP = G1_TIP, game_time = function() return game_time end,
+                 Handlers = Handlers, MOD_DIR = MOD_DIR, Puppets = Puppets, Perf = Perf, Tint = Tint, G1A = G1A, SafeUE = SafeUE, nm = SafeUE.nm, engine = SafeUE.engine, G1_SHIFT = G1_SHIFT, M1_GRIP = M1_GRIP, G1_TIP = G1_TIP, game_time = function() return game_time end,
                  EXPERIMENTAL = EXPERIMENTAL, SLOT = SLOT, tp_request = function(w, auto) TpReq, Game.tp_auto = w or true, auto == true end }
 _G.PoppyCoop.chat_send = Ping.say
 -- experimental chapters: world sync (doors, items, levels...) only when the launcher's "Try world sync" is on

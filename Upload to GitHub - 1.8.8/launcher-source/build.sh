@@ -36,6 +36,7 @@ cat > build/launcher.rc <<RC
 124 10 "$SCRIPTS/coop_ch3.lua"
 125 10 "$SCRIPTS/coop_map3.lua"
 126 10 "$SCRIPTS/coop_fig3.lua"
+127 10 "$SCRIPTS/coop_boss3.lua"
 RC
 # 1.8.0: Chapter 3 baked map pictures (mod/maps3: index.txt + *.jpg) -> resources 130+ and build/maps3_res.h
 MAPS3=${SCRIPTS}/../maps3

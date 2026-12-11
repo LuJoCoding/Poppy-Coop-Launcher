@@ -9,8 +9,8 @@ It's free to play, with no account needed. You just need the launcher.
 
 ## Download
 
-Download the latest **[`PoppyCoop_Launcher_1.8.7.zip`](Upload%20to%20GitHub%20-%201.8.7/PoppyCoop_Launcher_1.8.7.zip)**
-(folder `Upload to GitHub - 1.8.7`, or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
+Download the latest **[`PoppyCoop_Launcher_1.8.8.zip`](Upload%20to%20GitHub%20-%201.8.8/PoppyCoop_Launcher_1.8.8.zip)**
+(folder `Upload to GitHub - 1.8.8`, or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
 
 Windows may show "Windows protected your PC" because the launcher isn't signed:
 click **More info → Run anyway**. The same exe also runs on Linux / Steam Deck through Proton.
@@ -114,6 +114,16 @@ puzzle steps, inventory, item pickups, moving parts with sane values). Anything 
 - Rule of thumb: no engine errors in normal play. Each error leaks memory in UE4SS 3.0.1 and eventually crashes the game.
 
 ## Changelog
+
+### 1.8.8
+- **Chapter 1: power room cover** - tear off the cover in front of the breakers and it falls off for your friend too.
+- **Chapter 3: pull platform in the Final Encounter** - moves for everyone while you pull it.
+- **Chapter 3: gas mask** - when one of you takes it, it's gone from your friend's world too. And when you put it on, your friend sees you wearing it.
+- **Chapter 3: Limon in the School** - stays where you put it, for everyone.
+- **Chapter 3: cable car** - when your friend rides it, you see them in a car instead of flying through the air. Your own car stays at the station for you.
+- **Chapter 3: CatNap fight together** - start it together, batteries put in by either of you count for both, either of you can pull the hatch shut, the cage door opens for both. If one of you dies, the other keeps the fight and the progress.
+- **Chapter 3: Miss Delight** - shared monster and chase in the School.
+- **Fewer crashes** in Chapters 1-3.
 
 ### 1.8.7
 - **Chapter 3: much less delay** - levers, doors, poles and puzzles reach your friend in well under a second (was up to 2-5 s).

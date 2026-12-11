@@ -58,6 +58,17 @@ static const std::unordered_map<std::wstring, std::wstring>& de_table() {
         { L"Animations", L"Animationen" },
         { L"Ask your friend for their code, or just open the invite link they sent you.", L"Frag deinen Freund nach seinem Code oder öffne einfach den Einladungslink, den er dir geschickt hat." },
         { L"Browse", L"Durchsuchen" },
+        { L"GAME VERSION", L"SPIELVERSION" },
+        { L" is installed more than once", L" ist mehrmals installiert" },
+        { L"Which version do you want to play with the co-op mod? You and your friends should use the same one. You can change it later in the chapter settings.", L"Mit welcher Version willst du mit der Koop-Mod spielen? Du und deine Freunde solltet dieselbe nehmen. Du kannst das später in den Kapitel-Einstellungen ändern." },
+        { L"Older version (downpatch)", L"Ältere Version (Downpatch)" },
+        { L"Newest version (Steam)", L"Neueste Version (Steam)" },
+        { L"\x2713 in use", L"\x2713 in Benutzung" },
+        { L"Use this \x203A", L"Diese nehmen \x203A" },
+        { L" selected", L" ausgewählt" },
+        { L"Other folder...", L"Anderer Ordner..." },
+        { L"Keep current", L"Aktuelle behalten" },
+        { L"Game version", L"Spielversion" },
         { L"CHAPTER ", L"KAPITEL " },
         { L"CO-OP", L"KOOP" },
         { L"CO-OP MOD", L"KOOP-MOD" },
@@ -506,6 +517,7 @@ static void log_scroll(int d) {
 }
 static int g_capture = -1;                   // key row waiting for a key press (settings page)
 static bool g_confirm_uninstall = false;
+static bool g_pick_ver = false;        // 1.8.8: version choice opened again from the chapter settings
 static std::wstring g_edit_name;             // profile page buffer
 // bug report page (1.8.3): opened from the Logs page with the selected session
 static std::wstring g_bug_text, g_bug_contact;
@@ -1231,7 +1243,9 @@ static void draw_folder_row(Chapter& c, int y) {
     text({ box.left + S(14), box.top, box.right - S(10), box.bottom }, shown, F_SMALL, c.dir.empty() ? C_DIM : C_TEXT,
          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS);
     Chapter* pc = &c;
-    button(MX + MW - 118, y, 118, 40, tr(L"Browse"), Btn::Secondary, [pc] { browse_folder(*pc); pc->found_where.clear(); });
+    if (c.installs.size() > 1)   // 1.8.8: newest Steam version <-> downpatch (the choice page also has "Other folder...")
+        button(MX + MW - 118, y, 118, 40, tr(L"Game version"), Btn::Secondary, [] { g_pick_ver = true; });
+    else button(MX + MW - 118, y, 118, 40, tr(L"Browse"), Btn::Secondary, [pc] { browse_folder(*pc); pc->found_where.clear(); });
     COLORREF col;
     std::wstring m = dir_message(c, col);
     if (dir_usable(c.state) && !c.found_where.empty()) m += L" - found automatically (" + c.found_where + L")";
@@ -1400,6 +1414,48 @@ static void draw_play_bar(Chapter& c, int y) {
     button(MX + MW - 220, y, 220, 64, label, Btn::Primary, [] { do_play(); }, en);
 }
 
+
+// 1.8.8: several copies of the chapter on this PC (current Steam version + a downpatch for speedruns): which one?
+// Asked once; can be changed later in the chapter settings ("Game version").
+static void draw_version_pick(Chapter& c, int y) {
+    g_view = 5;
+    int n = (int)c.installs.size(), rh = 74;
+    RECT card = R(MX - 16, y, MW + 32, 150 + n * (rh + 10) + 60);
+    fill(card, C_CARD, 14);
+    text(R(MX, y + 18, MW, 20), tr(L"GAME VERSION"), F_SMALL, acc_text(), DT_LEFT | DT_SINGLELINE);
+    text(R(MX, y + 40, MW, 28), tr(L"Chapter ") + std::to_wstring(c.num) + tr(L" is installed more than once"), F_BIG, C_TEXT, DT_LEFT | DT_SINGLELINE);
+    text(R(MX, y + 76, MW, 40), tr(L"Which version do you want to play with the co-op mod? You and your friends should use the same one. You can change it later in the chapter settings."), F_SMALL, C_DIM);
+    int ry = y + 130;
+    for (int i = 0; i < n; i++) {
+        const GameInstall& gi = c.installs[i];
+        RECT r = R(MX, ry, MW, rh);
+        bool sel = lower(gi.dir) == lower(c.dir) && !needs_version_pick(c);
+        bool hv = hover(r);
+        fill(r, hv ? C_CARD2 : C_BG, 10);
+        if (sel || hv) frame(r, accent(), 10, sel ? 2 : 1);
+        std::wstring title = gi.downpatch ? tr(L"Older version (downpatch)") : tr(L"Newest version (Steam)");
+        text(R(MX + 18, ry + 10, MW - 160, 24), title, F_BOLD, C_TEXT, DT_LEFT | DT_SINGLELINE);
+        text(R(MX + 18, ry + 38, MW - 160, 22), gi.dir, F_SMALL, C_DIM, DT_LEFT | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+        if (sel) text(R(MX + MW - 140, ry, 124, rh), tr(L"\x2713 in use"), F_SMALL, acc_text(), DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        else text(R(MX + MW - 140, ry, 124, rh), tr(L"Use this \x203A"), F_SMALL, hv ? acc_text() : C_DIM, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        Chapter* pc = &c;
+        click(r, [pc, i] {
+            if (game_running(*pc)) { toast(tr(L"Close the game first.")); return; }
+            GameInstall gi2 = pc->installs[i];
+            pick_install(*pc, gi2);
+            g_pick_ver = false; iv_reset();
+            toast((gi2.downpatch ? tr(L"Older version (downpatch)") : tr(L"Newest version (Steam)")) + tr(L" selected"));
+        });
+        ry += rh + 10;
+    }
+    Chapter* pc = &c;
+    button(MX + MW - 200, ry + 6, 200, 40, tr(L"Other folder..."), Btn::Ghost, [pc] {
+        browse_folder(*pc); pc->found_where.clear();
+        if (dir_usable(pc->state)) { ini_set(L"Launcher", (std::wstring(pc->ini_key) + L"Picked").c_str(), L"1"); g_pick_ver = false; iv_reset(); }
+    });
+    if (g_pick_ver && !needs_version_pick(c)) button(MX + MW - 380, ry + 6, 170, 40, tr(L"Keep current"), Btn::Ghost, [] { g_pick_ver = false; });
+}
+
 static void draw_chapter(int h) {
     Chapter& c = cur();
     text(R(MX, 28, 300, 18), tr(L"CHAPTER ") + std::to_wstring(c.num), F_SMALL, acc_text(), DT_LEFT | DT_SINGLELINE);
@@ -1429,6 +1485,7 @@ static void draw_chapter(int h) {
         text(R(MX + 24, 166, MW - 48, 60), tr(L"Co-op for this chapter is still being built. It unlocks in a future update of the launcher."), F_BODY, C_DIM);
         return;
     }
+    if (needs_version_pick(c) || (g_pick_ver && c.installs.size() > 1)) { draw_version_pick(c, 152); return; }
     // the setup card stays until the player pressed "Install" once (or the mod is already there)
     bool ready = dir_usable(c.state) && !trim(g_prof.name).empty() && !(g_installing && g_install_ch == g_sel)
                  && (!inst_ver(c).empty() || setup_done(c));
@@ -1684,7 +1741,9 @@ static void draw_settings(int h) {
         iv_reset();
         toast(ok ? tr(L"Co-op mod removed - your game is back to normal.") : tr(L"Couldn't remove everything - close the game or run the launcher as administrator."));
     }, !iv.empty() && !g_installing);
-    button(MX + 18, my + 98, BW, 30, tr(L"Change folder"), Btn::Ghost, [idx] { browse_folder(g_ch[idx]); });
+    if (g_ch[idx].installs.size() > 1)   // 1.8.8: newest Steam version <-> downpatch
+        button(MX + 18, my + 98, BW, 30, tr(L"Game version"), Btn::Ghost, [] { g_pick_ver = true; g_page = Page::Chapter; g_focus = {}; });
+    else button(MX + 18, my + 98, BW, 30, tr(L"Change folder"), Btn::Ghost, [idx] { browse_folder(g_ch[idx]); });
     button(MX + 26 + BW, my + 98, BW, 30, tr(L"Open folder"), Btn::Ghost, [idx] {
         Chapter& ch = g_ch[idx];
         std::wstring d = dir_exists(mod_dir(ch)) ? mod_dir(ch) : ch.dir;
@@ -3620,6 +3679,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
             open_logs();
             if (pg == L"bug") { g_bug_log = g_logs.empty() ? LogEntry() : g_logs[0]; g_bug_ch = g_sel; g_page = Page::Bug; g_focus = { &g_bug_text, BUG_TEXT_MAX, false }; }
         }
+        else if (pg == L"chapter") { g_sel = std::max(0, std::min((int)g_ch.size() - 1, _wtoi(env(L"POPPYCOOP_LAUNCHER_CH").c_str()) - 1)); g_page = Page::Chapter; }
         else if (pg == L"settings") { g_sel = std::max(0, std::min((int)g_ch.size() - 1, _wtoi(env(L"POPPYCOOP_LAUNCHER_CH").c_str()) - 1)); g_page = Page::Settings; }
     }
     ShowWindow(g_wnd, show);
