@@ -841,13 +841,19 @@ local function apply_obj(o, kind, first)
     if kind == "Y" then
         -- our copy of that battery to where the friend's came to rest (not while we carry it, not if it is there)
         -- "x,y,z" (1.8.4) or "x,y,z,pitch,yaw,roll" (1.8.5: the exact transform, sent the moment it was let go)
-        local x, y, z, rp, ry, rr = tostring(v):match("^(%-?[%d.]+),(%-?[%d.]+),(%-?[%d.]+),?(%-?[%d.]*),?(%-?[%d.]*),?(%-?[%d.]*)$")
+        local x, y, z, rp, ry, rr, seat = tostring(v):match("^(%-?[%d.]+),(%-?[%d.]+),(%-?[%d.]+),?(%-?[%d.]*),?(%-?[%d.]*),?(%-?[%d.]*),?(%d?)$")
         if not x or o.seen.held or now() - (o.y_sent_at or -100) < 3 then return end   -- (both at once: ours stays)
         local to = { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) }
         local rot = tonumber(ry) and { Pitch = tonumber(rp) or 0, Yaw = tonumber(ry), Roll = tonumber(rr) or 0 }
         if o.seen.pos and dist(o.seen.pos, to) < 3 and not rot then return end
         local a = fresh(o)
         if not a then return end
+        -- 1.9.0: in a socket (theirs says so, or one of our receivers is right there) = physics off, so it stays
+        -- seated exactly like theirs instead of tipping over in our slot; anywhere else physics on again
+        o.seated = rot and (seat == "1" or DoorCls.seated(a, to, 100)) or nil
+        if o.seated then DoorCls.phys(o, a, false)
+        elseif o.phys_off then DoorCls.phys(o, a, true) end
+        DoorCls.BTP[o.id] = nil
         if rot then a:K2_SetActorLocationAndRotation(to, rot, false, {}, true)
         else a:K2_SetActorLocation(to, false, {}, true) end   -- AActor::K2_SetActorLocation(loc, sweep, hit, teleport)
         o.seen.pos, o.home, o.y_applied = to, to, now()
@@ -913,6 +919,9 @@ local function apply_obj(o, kind, first)
         -- read again right before: PowerOn on a powered receiver could run its power-up twice (the seen state
         -- can be up to a second old when this comes from the network)
         if a.HasPower == true then o.seen.hp = true; return end
+        -- 1.9.0 (boss agent): Final receivers C_0..C_4 / C_6 are mirrored by coop_boss3 with real batteries;
+        -- PowerOn(nil) here powered R6 without a battery and the north green node stayed dark (user log 20:51:42)
+        if Game.map == M_FIN and (o.id or ""):match("BP_ReceiverNew_C_[0-46]$") then return end
         a:PowerOn(nil, true)                                -- AReceiverBase::PowerOn(AActor* PickUp, bool PlayAudio)
     end
     -- (the ledger also blocks sending it back. Not for M: a door that didn't open must read closed -> no "M 0"
@@ -993,7 +1002,13 @@ local function detect(o, cur)
         -- 1.8.5: let go of (put into a socket / dropped): the exact transform goes out NOW
         if s.held and not cur.held then
             local r = cur.rot or { 0, 0, 0 }
-            send("Y " .. o.id, ("%.0f,%.0f,%.0f,%.0f,%.0f,%.0f"):format(cur.pos.X, cur.pos.Y, cur.pos.Z, r[1], r[2], r[3]))
+            -- 1.9.0: ",1" = it sits in a socket here (attached to something / next to a receiver): the friends keep
+            -- their copy exactly there with its physics off (it settled crooked in their slot, user 2026-12-11)
+            local a = fresh(o)
+            local seat = a and DoorCls.seated(a, cur.pos)
+            if a and o.phys_off and not seat then DoorCls.phys(o, a, true) end
+            o.seated = nil
+            send("Y " .. o.id, ("%.0f,%.0f,%.0f,%.0f,%.0f,%.0f%s"):format(cur.pos.X, cur.pos.Y, cur.pos.Z, r[1], r[2], r[3], seat and ",1" or ""))
             o.y_sent_at, o.home, stats.urgent = now(), cur.pos, true
             log("ch3: battery %s let go here", o.id)
             return
@@ -1677,24 +1692,33 @@ function LS.b_skip(fn, arrive)
     if mine and (mine["ActivatePlate?"] == true or (tonumber(mine.OverlappingCounter) or 0) > 0) then return "we stand on it" end
     return nil
 end
--- 1.8.9 (user 2026-12-11): GPZ power room -> CatNap chase -> elevator to the Final. Taking the blue battery
--- (BP_PickUpBattery_C_1) out of BP_ReceiverNew_C_1 lets the doorway volume BP_CutsceneTriggerVolume_C_1 (condition
--- LS CanStartCatnapChase(out bCanStart)) start the chase (LS_GPZ_NappyCat_Doorway, BP_CatNap_Chase_C, game tag
--- Playtime.GPZ.CatNapChaseStart). The friend's battery was only MOVED here (Y), so our receiver still held it, our
--- condition stayed false and no CatNap came. Now: the chase tag appearing in this GPZ world = our chase started ->
--- "B <GPZ>:GPZ_CatNapChase" (once per world, not when it was there from the load). The friend (in the GPZ, live
--- only): takes our blue battery out of its receiver (Detached(), as the receiver does when it is pulled), then
--- calls the level script's volume handler (OverlappedActor, OtherActor) with the volume + our pawn -> our own chase.
--- Each player then runs his own chase and rides his own elevator (buttons C_1/C_3 in NO_SYNC).
+-- 1.8.9/1.9.0 (user 2026-12-11): GPZ late visit -> CatNap chase -> elevator to the Final, for BOTH players.
+-- The chase starts when the player walks through the power room doorway (BP_CutsceneTriggerVolume_C_1) and the
+-- level script's CanStartCatnapChase(out bCanStart) - it reads that volume (..._CanStartCatnapChase_MERGED_RefProperty)
+-- - is true: LS_GPZ_NappyCat_Doorway, BP_CatNap_Chase_C, game tag Playtime.GPZ.CatNapChaseStart (kept local).
+-- 1.9.0 playtest 2026-12-11 (both logs): the gate is NOT the power room receiver (1.8.9 popped BP_PickUpBattery_C_1
+-- out of BP_ReceiverNew_C_1 - the user's own chase had started with that battery still in, State 1). Both of Noku's
+-- chases started with the blue battery IN HIS HAND (a runtime BP_PickUpBattery_Intense_C carried in from the Dome,
+-- "let go" 0.06-0.4 s around the chase tag; it later goes into the elevator receiver C_0). The user had followed
+-- with F6 and had no blue battery -> bCanStart=false on him, the volume handler did nothing, no CatNap, and no
+-- battery for the elevator. Also: the chase tag goes away again soon -> "ours runs already" (TagSeen) missed a
+-- running chase, so a friend's event started a SECOND chase on a player whose own one already ran (session 1).
+-- Now: the chase seen here (tag new in this GPZ world, once) -> "B <GPZ>:GPZ_CatNapChase". The friend (live, in the
+-- GPZ, his chase not run in this world - B.gpz_had stays set for the world): his free blue battery (or a new one,
+-- spawned) is put into the doorway volume, CanStartCatnapChase is asked again for up to 3 s (overlaps can update a
+-- frame later), then the volume handler is called with his pawn. After the cutscene that battery lies at the
+-- doorway: he carries it to the elevator receiver C_0 himself. Each player rides his own elevator (C_1/C_3 NO_SYNC).
 LS.GPZ_CHASE, LS.GPZ_TAG = "GPZ_CatNapChase", "Playtime.GPZ.CatNapChaseStart"
 LS.GPZ_VOL = "BndEvt__MP_GasProductionZone_Functionality_BP_CutsceneTriggerVolume_C_1_K2Node_ActorBoundEvent_0_ActorBeginOverlapSignature__DelegateSignature"
+LS.GPZ_BAT = "/Game/Blueprints/GameAssets/Battery/BP_PickUpBattery_Intense.BP_PickUpBattery_Intense_C"
 function LS.gpz_tick(a)
     if Game.map ~= M_GPZ or TagSeen == nil or not LS.addr then return end
     local B, has = LS.B, TagSeen[LS.GPZ_TAG] == true
-    if B.gpz_w ~= LS.addr then B.gpz_w, B.gpz_had = LS.addr, has; return end   -- (first look in this world)
+    if B.gpz_w ~= LS.addr then B.gpz_w, B.gpz_had, B.gpz_go = LS.addr, has, nil; return end   -- (first look in this world)
+    if B.gpz_go then LS.gpz_step(a) end
     if not has or B.gpz_had then return end
-    B.gpz_had = true
-    if now() < (B.gpz_quiet or 0) then return end                       -- (the friend's event started ours)
+    B.gpz_had, B.gpz_go = true, nil                                     -- (sticky: the tag itself goes away again)
+    if now() < (B.gpz_quiet or 0) then log("ch3: GPZ CatNap chase started here (the friend's event)"); return end
     local key = "B " .. M_GPZ .. ":" .. LS.GPZ_CHASE
     local cnt = (tonumber(tostring(Ledger[key] or ""):match("^(%d+)")) or 0) + 1
     B.done[key] = cnt
@@ -1702,32 +1726,67 @@ function LS.gpz_tick(a)
     log("ch3: GPZ CatNap chase started here - sent to the friends")
 end
 function LS.gpz_chase(a)
-    if TagSeen and TagSeen[LS.GPZ_TAG] then log("ch3: friend's GPZ CatNap chase: ours runs already"); return end
-    LS.B.gpz_quiet = now() + 15
-    local r = nil
-    for _, x in ipairs(FindAllOf("BP_ReceiverNew_C") or {}) do if valid(x) and x:GetFName():ToString() == "BP_ReceiverNew_C_1" then r = x end end
-    local held = r and tonumber(try(function() return r.State end)) == 1
-    if held then
-        for _, b in ipairs(FindAllOf("BP_PickUpBattery_C") or {}) do
-            -- (Detached() alone keeps the receiver powered: it lets go only when the battery is out of its reach -
-            -- verified live: moved 2-3 m into the room -> State 0, power off)
-            if valid(b) and b:GetFName():ToString() == "BP_PickUpBattery_C_1" then
-                pcall(function() b:Detached(); b:K2_SetActorLocation({ X = -11246, Y = -140, Z = 1337 }, false, {}, true) end)
-            end
-        end
+    local B = LS.B
+    if (TagSeen and TagSeen[LS.GPZ_TAG]) or (B.gpz_w == LS.addr and B.gpz_had) then
+        log("ch3: friend's GPZ CatNap chase: ours ran already in this world"); return
     end
+    if B.gpz_go then return end
+    B.gpz_quiet = now() + 45                       -- (the chase it starts here is no news for the friends)
+    B.gpz_go = { t0 = now(), step = 0 }
+    LS.gpz_step(a)
+end
+function LS.gpz_can(a)
     local t = {}
     pcall(function() a:CanStartCatnapChase(t) end)
+    return t.bCanStart == true
+end
+function LS.gpz_step(a)
+    local B, G = LS.B, LS.B.gpz_go
     local vol, pawn = try(function() return a.BP_CutsceneTriggerVolume_C_1_CanStartCatnapChase_MERGED_RefProperty end), Game.pawn
-    local ok = false
-    if valid(vol) and valid(pawn) then
-        LS.B.applying = true
-        ok = pcall(function() a[(P.nm or tostring)(LS.GPZ_VOL)](a, vol, pawn) end)
-        LS.B.applying = false
+    if not (valid(vol) and valid(pawn)) then
+        if now() - G.t0 > 5 then B.gpz_go = nil; log("ch3: friend's GPZ CatNap chase: no doorway volume / pawn here") end
+        return
     end
-    log("ch3: friend's GPZ CatNap chase -> battery %s, bCanStart=%s, volume handler %s", held and "taken out" or "not in its receiver",
-        tostring(t.bCanStart), ok and "called" or "NOT called")
-    if ok and P.popup then pcall(P.popup, "CatNap is coming - run to the elevator!") end
+    local can = LS.gpz_can(a)
+    if not can and G.step == 0 then
+        G.step = 1
+        -- our blue battery into the doorway volume: a free one of ours, else a new one
+        local at = try(function() local l = vol:K2_GetActorLocation(); return { X = l.X, Y = l.Y, Z = l.Z } end)
+        local bat, how = nil, "none"
+        -- (not one in a hand, attached to something or sitting in a receiver: the elevator's C_0 may hold it)
+        local recv = {}
+        for _, r in ipairs(FindAllOf("BP_ReceiverNew_C") or {}) do local l = valid(r) and loc_of(r); if l then recv[#recv + 1] = l end end
+        for _, b in ipairs(FindAllOf("BP_PickUpBattery_Intense_C") or {}) do
+            local l = not bat and valid(b) and not try(function() return b:IsAttachedToHand() end)
+                and not valid(try(function() return b:GetAttachParentActor() end)) and loc_of(b)
+            if l then
+                local free = true
+                for _, rl in ipairs(recv) do if dist(l, rl) < 150 then free = false end end
+                if free then bat, how = b, "ours moved" end
+            end
+        end
+        if at and not bat then
+            local cls, world = StaticFindObject(LS.GPZ_BAT), try(function() return pawn:GetWorld() end)
+            if valid(cls) and valid(world) then
+                bat = try(function() return world:SpawnActor(cls, at, { Pitch = 0, Yaw = 0, Roll = 0 }) end)
+                how = valid(bat) and "spawned" or "spawn failed"
+            end
+        end
+        if at and valid(bat) then
+            pcall(function() bat:K2_SetActorLocation(at, false, {}, true) end)
+            can = LS.gpz_can(a)
+        end
+        G.how = how
+    end
+    if not can and now() - G.t0 < 3 then return end                    -- (asked again at the next look)
+    B.gpz_go = nil
+    LS.B.applying = true
+    local ok = pcall(function() a[(P.nm or tostring)(LS.GPZ_VOL)](a, vol, pawn) end)
+    LS.B.applying = false
+    log("ch3: friend's GPZ CatNap chase -> blue battery %s, bCanStart=%s, volume handler %s", tostring(G.how or "not needed"),
+        tostring(can), ok and "called" or "FAILED")
+    if ok and can and P.popup then pcall(P.popup, "CatNap is coming - run to the elevator!") end
+    if not can and P.popup then pcall(P.popup, "Your friend's CatNap chase could not start here - use F6 to follow") end
 end
 function LS.b_apply(a)
     local B = LS.B
@@ -2610,7 +2669,10 @@ function DoorCls.live_out()
             if moved or held[id] then o.touched = t end
             if moved then e.until_t = math.max(e.until_t, t + 0.6) end
             if t > e.until_t then L.live[id] = nil
-            elseif moved and n < L.MAX then
+            -- 1.9.0: held still = a sample 4x a second anyway (no samples for 1.5 s let the friends' copy drop out
+            -- of our figure's hand and jump back when we moved again - user 2026-12-11)
+            elseif (moved or (e.held and t >= (e.ka or 0))) and n < L.MAX then
+                e.ka = t + 0.25
                 n = n + 1
                 e.last, e.r = { X = l.X, Y = l.Y, Z = l.Z }, { r.Pitch, r.Yaw, r.Roll }
                 out = out .. (" BT=%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%s"):format(l.X, l.Y, l.Z, r.Pitch, r.Yaw, r.Roll, id)
@@ -2935,6 +2997,36 @@ function DoorCls.aim_tick()
 end
 -- 1.8.8 (A1): the friends' moving objects, every frame: each new sample (20 Hz) sets a target + velocity; drawn at
 -- the target extrapolated up to 0.1 s ahead and eased towards it (no 20 Hz steps, no lag when it stops)
+DoorCls.BTP = {}            -- 1.9.0: ids of friends' batteries we drive (physics off) - see bat_tick
+DoorCls.SEAT_CLS = { "BP_ReceiverNew_C", "BP_GeneratorReceiver_C", "BP_SteamBlockerReceiver_C", "BP_GeneratorBase_C",
+    "BP_Battery_ReceiverProp_C", "BP_Battery_ReceiverProp_Dummy_C" }
+-- physics of a battery's mesh off (remembered: only what WE turned off is turned on again) / back on
+function DoorCls.phys(o, a, on)
+    local c = try(function() return a.StaticMeshComponent end)
+    if not valid(c) then return end
+    if not on then
+        if o.phys_off or try(function() return c:IsSimulatingPhysics(FName("None")) end) ~= true then return end
+        o.phys_off = true
+        pcall(function() c:SetSimulatePhysics(false) end)
+    elseif o.phys_off then
+        o.phys_off = nil
+        pcall(function() c:SetSimulatePhysics(true) end)
+    end
+end
+-- does a battery at pos sit in a socket? attached to an actor, or a receiver within 1.6 m (list cached 10 s per area)
+function DoorCls.seated(a, pos, near)
+    if valid(try(function() return a:GetAttachParentActor() end)) then return true end
+    local C = DoorCls.seat_cache
+    if not C or C.map ~= Game.map or now() > C.t then
+        C = { map = Game.map, t = now() + 10, at = {} }
+        for _, cn in ipairs(DoorCls.SEAT_CLS) do
+            for _, r in ipairs(FindAllOf(cn) or {}) do local l = valid(r) and loc_of(r); if l then C.at[#C.at + 1] = l end end
+        end
+        DoorCls.seat_cache = C
+    end
+    for _, l in ipairs(C.at) do if dist(l, pos) < (near or 160) then return true end end
+    return false
+end
 function DoorCls.bat_tick(dt)
     local t = now()
     dt = dt or 0.016
@@ -2950,6 +3042,15 @@ function DoorCls.bat_tick(dt)
             end
         end
     end
+    for id in pairs(DoorCls.BTP) do                         -- 1.9.0: carry over -> physics back on
+        local o = Objs[id]
+        if not o then DoorCls.BTP[id] = nil
+        elseif t > (o.bt_until or 0) then
+            DoorCls.BTP[id] = nil
+            local a = fresh(o)
+            if a and o.phys_off and not o.seated then DoorCls.phys(o, a, true) end
+        end
+    end
     if not seen then return end
     local k = math.min(1, dt * 14)
     for id, v in pairs(seen) do
@@ -2959,6 +3060,7 @@ function DoorCls.bat_tick(dt)
             local T = { X = v[1], Y = v[2], Z = v[3] }
             local S = o.bts
             if not S or t > (o.bt_until or 0) then             -- a new carry: start where ours is
+                o.seated = nil
                 local l, r0 = a:K2_GetActorLocation(), a:K2_GetActorRotation()
                 S = { pos = { X = l.X, Y = l.Y, Z = l.Z }, rot = { r0.Pitch, r0.Yaw, r0.Roll }, T = T, R = { v[4], v[5], v[6] },
                       vel = { X = 0, Y = 0, Z = 0 }, ts = t, key = v[7] }
@@ -2983,6 +3085,9 @@ function DoorCls.bat_tick(dt)
             S.pos = { X = S.pos.X + (G.X - S.pos.X) * k, Y = S.pos.Y + (G.Y - S.pos.Y) * k, Z = S.pos.Z + (G.Z - S.pos.Z) * k }
             for i = 1, 3 do S.rot[i] = S.rot[i] + DoorCls.adiff(S.R[i], S.rot[i]) * k end
             o.bt_until = t + 1.5
+            -- 1.9.0: physics off while the friend carries it (teleported every frame, gravity still pulled it
+            -- down in between and the speed added up: it kept dropping out of the figure's hand)
+            if not DoorCls.BTP[id] then DoorCls.BTP[id] = true; DoorCls.phys(o, a, false) end
             a:K2_SetActorLocationAndRotation(S.pos, { Pitch = S.rot[1], Yaw = S.rot[2], Roll = S.rot[3] }, false, {}, true)
         end
     end

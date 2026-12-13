@@ -9,8 +9,8 @@ It's free to play, with no account needed. You just need the launcher.
 
 ## Download
 
-Download the latest **[`PoppyCoop_Launcher_1.8.9.zip`](Upload%20to%20GitHub%20-%201.8.9/PoppyCoop_Launcher_1.8.9.zip)**
-(folder `Upload to GitHub - 1.8.9`, or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
+Download the latest **[`PoppyCoop_Launcher_1.9.0.zip`](Upload%20to%20GitHub%20-%201.9.0/PoppyCoop_Launcher_1.9.0.zip)**
+(folder `Upload to GitHub - 1.9.0`, or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
 
 Windows may show "Windows protected your PC" because the launcher isn't signed:
 click **More info → Run anyway**. The same exe also runs on Linux / Steam Deck through Proton.
@@ -114,6 +114,12 @@ puzzle steps, inventory, item pickups, moving parts with sane values). Anything 
 - Rule of thumb: no engine errors in normal play. Each error leaks memory in UE4SS 3.0.1 and eventually crashes the game.
 
 ## Changelog
+
+### 1.9.0
+- **Chapter 1: fewer crashes** - removed a background check that was probably behind the recent crashes.
+- **Chapter 3: CatNap fight** - CatNap now walks for your friend too instead of standing in a T-pose. Power for the green hand works for both of you, and a CatNap that isn't really there no longer kills you.
+- **Chapter 3: batteries** - stay in your friend's hand and sit straight in the socket.
+- **Chapter 3: CatNap chase in the GPZ** - should now start for both of you, even if you came by F6 without the blue battery. Tell us if it doesn't!
 
 ### 1.8.9
 - **Chapter 3: CatNap chase in the GPZ** - when one of you takes the blue battery, CatNap comes for both of you.

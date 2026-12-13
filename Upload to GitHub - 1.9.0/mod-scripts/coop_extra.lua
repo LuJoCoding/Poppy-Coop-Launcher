@@ -1269,8 +1269,7 @@ end
 -- 1.7.8: pause menu. A paused game sends nothing, so friends got "no connection" - tell them first ("pause 1",
 -- sent right away: our tick stops with the pause), and close the big map (it stayed over the pause menu).
 -- Two ways in: Blueprint menus that pause through GameplayStatics.SetGamePaused (native hook, Chapter 2), and a
--- check every 0.3 s on the game thread (Chapter 1's menu pauses another way; UE4SS's game-thread queue still
--- runs while the game is paused).
+-- check every 0.3 s in the crosshair tick (Chapter 1's menu pauses another way).
 local function pause_changed(on)
     if on and (Radar.big or Radar.bigshown) then
         Radar.big, Radar.bigreq = false, false
@@ -1294,22 +1293,41 @@ do
         end)
         if not ok then log("pause hook: %s", tostring(err)) end
     end
-    -- 1.8.5: Chapter 1 only - LoopAsync -> ExecuteInGameThread every 300 ms is unsafe in UE4SS 3.0.1 (C++
-    -- exception "Ref was not function" / a corrupted Lua state in Chapter 2 crash reports); Chapter 2 has the
-    -- SetGamePaused hook above
-    if LoopAsync and ExecuteInGameThread and P.CHAPTER == 1 then
-        local gs
-        LoopAsync(300, function()
-            if not Game.pawn then return false end     -- menus / loading: nothing to watch
-            ExecuteInGameThread(function()
-                gs = gs or StaticFindObject("/Script/Engine.Default__GameplayStatics")
-                local world = UEHelpers.GetWorld()
-                if not valid(gs) or not valid(world) then return end
-                local on = try(function() return gs:IsGamePaused(world) end)
-                if on ~= nil and on ~= (P.paused_sent or false) then pause_changed(on == true) end
-            end)
-            return false
-        end)
+    -- 1.9.0: Chapter 1's menu pauses another way, so it needs a check every 0.3 s. Until 1.8.9 that was a LoopAsync ->
+    -- ExecuteInGameThread: Lua on UE4SS's async thread for the whole session, next to the game thread (3.0.1 is not
+    -- safe for that: C++ exception at UE4SS+0xb86942 in Chapter 1 reports 2026-12-06..13, same as Chapter 2 before
+    -- 1.8.5). Now: the pause key's own event says when the menu opens, and the crosshair widget's tick (game thread)
+    -- sees the end - the menu hides the crosshair, and a hidden widget doesn't tick, so the tick alone misses the start.
+    if P.CHAPTER == 1 and P.Late then
+        local gs, at, key_hooked
+        local function check()
+            if not valid(gs) then gs = StaticFindObject("/Script/Engine.Default__GameplayStatics") end
+            local world = UEHelpers.GetWorld()
+            if not valid(gs) or not valid(world) then return end
+            local on = try(function() return gs:IsGamePaused(world) end)
+            if on ~= nil and on ~= (P.paused_sent or false) then pause_changed(on == true) end
+        end
+        table.insert(P.Late.every, { function()
+            local t = os.clock()
+            if at and t - at < 0.3 then return end
+            at = t
+            if not valid(Game.pawn) or Game.loading then return end
+            if not key_hooked then
+                key_hooked = true
+                local cls, names = Game.pawn:GetClass(), {}
+                local path = fullpath(cls)
+                pcall(function() cls:ForEachFunction(function(f)      -- (the node number differs between game versions)
+                    local n = f:GetFName():ToString()
+                    if n:find("^InpActEvt_Pause") then names[#names + 1] = n end
+                end) end)
+                for _, n in ipairs(names) do
+                    local ok, err = pcall(RegisterHook, path .. ":" .. n, function() pcall(check) end)
+                    log("pause key %s: %s", n, ok and "hooked" or ("not hooked: " .. tostring(err)))
+                end
+                if #names == 0 then log("pause key: no event found in %s", tostring(path)) end
+            end
+            check()
+        end, "pause check" })
     end
 end
 Handlers.event.cutscene = function(from)

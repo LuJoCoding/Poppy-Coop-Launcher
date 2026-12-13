@@ -502,9 +502,11 @@ local function cn_on() local v = Cfg.boss3_catnap; return v == nil or v == true 
 -- b7: visual-only puppets in a follower whose own fight does not run (Cfg.boss3_catnap_spawn = false switches them off;
 -- the b6 option of spawning real NappyCatClass actors is gone - it crashed the follower)
 local function cn_spawn_on() local v = Cfg.boss3_catnap_spawn; return v == nil or v == true or v == "true" end
+-- (1.9.0) the puppets play the cat's walk montage (Cfg.boss3_catnap_anim = false: still pose as before)
+local function cn_anim_on() local v = Cfg.boss3_catnap_anim; return v == nil or v == true or v == "true" end
 local FIN_LVL = "/Game/Maps/FinalEncounter/Sublevels/MP_FinalEncounter_Functionality.MP_FinalEncounter_Functionality:PersistentLevel."
 CN.puppet, CN.hits, CN.sent, CN.bpath, CN.fr = {}, {}, {}, {}, {}
-CN.vis, CN.src = {}, nil
+CN.vis, CN.src, CN.pool, CN.froz = {}, nil, {}, {}
 local function cn_enc()
     local ls = B.find("MP_FinalEncounter_Functionality_C")
     return ls ~= nil and try(function() return ls.bEncounterOngoing end) == true
@@ -686,24 +688,43 @@ local function cn_vis_spawn(src, c)
         local mt = mp and try(StaticFindObject, mp)
         if valid(mt) then m:SetMaterial(k - 1, mt) end
     end
-    -- NO animation (still reference pose). b7 LIVE 21:45 (run 4): with the walk montage looped (PlayAnimation) W2
-    -- deadlocked (GameThread futex wait, no dump) when it destroyed its puppets from the actor-tick hook: spawning /
-    -- animating / destroying an ANIMATED skeletal mesh waits for the parallel anim tasks while their ProcessEvent waits
-    -- for UE4SS's lock (memory poppycoop-ue4ss-anim-deadlock). The late queue (main.lua) is no way out here: in W2 it
-    -- stopped running once the torch (flare) gun was switched in (UI_CrosshairComponent no longer ticks) - exactly
-    -- when the puppets matter. Without an anim instance the mesh has no anim tasks: the same pattern as fig3's hand
-    -- SkeletalMeshActors (spawned / moved / destroyed from the tick).
+    -- 1.9.0 (agent B, playtest 12-11: "CatNap is a T-pose"): the walk montage is played looped RIGHT HERE, on the
+    -- mesh that was created a moment ago in this same call. b7 LIVE 21:45 (run 4): the looped walk montage itself
+    -- worked; W2 deadlocked (GameThread futex wait) when it DESTROYED its animated puppets from the actor-tick hook:
+    -- destroying / re-animating a mesh whose parallel anim task is in flight waits for that task while the anim
+    -- workers wait for UE4SS's lock (memory poppycoop-ue4ss-anim-deadlock). A mesh that has never ticked has no anim
+    -- task, so PlayAnimation here cannot wait on anything. Afterwards the puppet is only moved / hidden (no waits) and
+    -- NEVER destroyed from the tick: cn_drop_vis hides it into CN.pool (reused by the next fight) and destroys it only
+    -- in main.lua's late queue while that queue really runs (else the engine destroys it with the level).
+    local an = src.anim and try(StaticFindObject, src.anim)
+    if valid(an) and cn_anim_on() then
+        local ok = pcall(function() m:PlayAnimation(an, true) end)   -- (USkeletalMeshComponent::PlayAnimation(asset, bLooping))
+        log1("vis anim " .. tostring(ok), "catnap: visual puppets animated with %s: %s", short(src.anim), tostring(ok))
+    end
     a:SetActorHiddenInGame(true)            -- (shown by cn_vis once it stands where the authority's cat is)
     return pathof(a)
 end
+-- (1.9.0) puppets are animated now: never destroyed from the tick (see cn_vis_spawn). Hidden + kept in CN.pool for
+-- the next fight; destroyed in the late queue only while that queue really runs (else the level unload does it).
+local function cn_late_alive() local L = P.Late; return P.late ~= nil and L ~= nil and L.hooked and L.at ~= nil and os.clock() - L.at < 0.5 end
 local function cn_drop_vis()
     if #CN.vis == 0 then return end
     for _, v in ipairs(CN.vis) do
         local a = try(StaticFindObject, v.path)
-        if valid(a) then a:K2_DestroyActor() end
+        if valid(a) then
+            if not v.hid then a:SetActorHiddenInGame(true) end
+            CN.pool[#CN.pool + 1] = v.path
+        end
     end
-    log("boss3 catnap: %d visual puppets removed", #CN.vis)
+    log("boss3 catnap: %d visual puppets removed (hidden, %d kept for reuse)", #CN.vis, #CN.pool)
     CN.vis, CN.shot = {}, nil
+    if cn_late_alive() and #CN.pool > 0 then
+        local paths = CN.pool
+        CN.pool = {}
+        P.late(function()
+            for _, p in ipairs(paths) do local a = try(StaticFindObject, p); if valid(a) then a:K2_DestroyActor() end end
+        end, "boss3 catnap puppets")
+    end
 end
 -- our own flare (torch gun): a shot = GetCurrentTorches() (ATorchGunPrototype, 0 params, LIVE b7: 5 -> 4 per shot)
 -- dropping. The flare flies almost straight from the camera and sticks to what it hits as a BurningTorch actor
@@ -800,10 +821,11 @@ local function cn_vis_flare(af)
         return
     end
     local v = CN.vis[bi]
-    if v then v.hit = t + 2 end
+    local real = af.cats[bi] and af.cats[bi].real
+    if v and not real then v.hit = t + 2 end
     Coop.send_event("b3", "H " .. bi)
-    log("boss3 catnap: our flare hit visual puppet %d at %.0f uu (stuck at %s) -> sent to the fight's authority", bi, bk,
-        s.stop and ("%.0f"):format(s.stop) or "-")
+    log("boss3 catnap: our flare hit visual puppet %d (%s) at %.0f uu (stuck at %s) -> sent to the fight's authority", bi,
+        real and "the REAL cat - flare sticks" or "fake", bk, s.stop and ("%.0f"):format(s.stop) or "-")
 end
 local function cn_vis(af, dt)
     if not cn_spawn_on() then cn_drop_vis(); return end
@@ -813,7 +835,12 @@ local function cn_vis(af, dt)
     local want = math.min(#af.cats, VIS_MAX)
     if #CN.vis < want and t >= (CN.spawn_t or 0) then
         CN.spawn_t = t + 0.5                                     -- (one spawn per 0.5 s at most)
-        local path = cn_vis_spawn(src, af.cats[#CN.vis + 1])
+        local path
+        while not path and #CN.pool > 0 do                       -- (1.9.0: a hidden puppet of an earlier fight first)
+            local p = table.remove(CN.pool)
+            if valid(try(StaticFindObject, p)) then path = p end
+        end
+        path = path or cn_vis_spawn(src, af.cats[#CN.vis + 1])
         if path then
             CN.vis[#CN.vis + 1] = { path = path, hid = true }
             log("boss3 catnap: visual puppet %d of %d spawned (%s)", #CN.vis, #af.cats, short(path))
@@ -827,6 +854,9 @@ local function cn_vis(af, dt)
         if valid(a) then
             local c = af.cats[i]
             if v.hit and t >= v.hit then v.hit = nil end
+            -- (1.9.0) a flare only makes a FAKE vanish; on the real cat it just sticks (game rule) - playtest 12-11: the
+            -- user's flare hid the authority's REAL cat here for 2 s, so it looked "shot down", then it killed Noku
+            if v.hit and c and c.real then v.hit = nil end
             local hide = c == nil or c.hid or v.hit ~= nil
             if not hide then
                 local at, yaw = cn_vis_pose(src, c)
@@ -872,14 +902,16 @@ local function cn_news(id, f)
     CN.fr = { id = id, run = f.run, n = f.n, hatch = f.hatch }
 end
 local function cn_parse(rest)
-    local run, sl, sb, h, tu, cl = rest:match("^(%d),(%d+),(%d+),(%d),?(%d*),?(%d*)")
+    local run, sl, sb, h, tu, cl, gn = rest:match("^(%d),(%d+),(%d+),(%d),?(%d*),?(%d*),?(%d*)")
     if not run then return nil end
     local f = { run = run == "1", slots = tonumber(sl), steam = tonumber(sb), hatch = h == "1", tut = tonumber(tu) or 0, n = 0, cats = {},
-        claim = cl == "1" }                                   -- (round 10: "I am the shared fight's authority")
+        claim = cl == "1",                                    -- (round 10: "I am the shared fight's authority")
+        node = tonumber(gn) }                                 -- (1.9.0: green node bits, nil from an older version)
     for i = 0, 3 do if f.slots & (1 << i) ~= 0 then f.n = f.n + 1 end end
     for c in rest:gmatch("/([^/]+)") do
-        local x, y, z, yw, st, hid = c:match("^(%-?%d+),(%-?%d+),(%-?%d+),(%-?%d+),(%d+),(%d)")
-        if x then f.cats[#f.cats + 1] = { X = tonumber(x), Y = tonumber(y), Z = tonumber(z), yaw = tonumber(yw), hid = hid == "1" } end
+        local x, y, z, yw, st, hid, real = c:match("^(%-?%d+),(%-?%d+),(%-?%d+),(%-?%d+),(%d+),(%d),?(%d?)")
+        if x then f.cats[#f.cats + 1] = { X = tonumber(x), Y = tonumber(y), Z = tonumber(z), yaw = tonumber(yw), hid = hid == "1",
+            st = tonumber(st), real = real == "1" } end
     end
     return f
 end
@@ -969,6 +1001,8 @@ local function cn_free_battery(at)
     for _, f in ipairs(B.friends()) do
         for x, y, z in f.s:gmatch(" BT=(%-?[%d.]+),(%-?[%d.]+),(%-?[%d.]+),") do recv[#recv + 1] = { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) } end
     end
+    -- (1.9.0) the target receiver itself never excludes: a battery copy sitting in it is the best pick
+    for i = #recv, 1, -1 do if d3(recv[i], at) < 30 then table.remove(recv, i) end end
     local best, bd
     for _, b in ipairs(try(function() return FindAllOf("BP_PickUpBattery_C") end) or {}) do
         local full = valid(b) and try(function() return b:GetFullName() end)
@@ -1005,7 +1039,68 @@ local function cn_fill(k, bat, why)
             ok and "filled" or "NOT filled", short(bp), why or "")
     end, "boss3 catnap fill")
 end
-CN.cpend, CN.nfill, CN.nseen = {}, {}, {}
+CN.cpend, CN.nfill, CN.nseen, CN.wsince = {}, {}, {}, {}
+function CN.waited(k, t)            -- a friend's slot k first seen filled (ours empty) at least 1.2 s ago
+    if not CN.wsince[k] then CN.wsince[k] = t end
+    return t - CN.wsince[k] >= 1.2
+end
+-- (1.9.0) green nodes lit here: bit 0 = BP_GreenPower_C_0 (north wall, powered by the battery in R6 / R4 under it -
+-- the node that charges the green hand for the corridor receivers), bit 1 = _1 (above the console). Lit = its
+-- PointLight visible (b10 probe gnode.lua).
+local function cn_node_bits()
+    local t = os.clock()
+    if t < (CN.gn_t or 0) then return CN.gn or 0 end
+    CN.gn_t = t + 0.5
+    local bits = 0
+    for i = 0, 1 do
+        local g = try(StaticFindObject, FIN_LVL .. "BP_GreenPower_C_" .. i)
+        local pl = valid(g) and try(function() return g.PointLight end)
+        -- (1.9.0 live test: G0's light is VISIBLE while dark - dark = Intensity 0, lit = 500; G1 dark = hidden)
+        if valid(pl) and try(function() return pl:IsVisible() end) == true and (num(try(function() return pl.Intensity end)) or 0) > 0 then
+            bits = bits | (1 << i)
+        end
+    end
+    CN.gn = bits
+    return bits
+end
+-- (1.9.0, playtest 12-11: "the battery for the green-hand power - the other player can't see/use that power") a
+-- friend's north green node is lit, ours stays dark for 2 s -> our node sockets 4/6 get a REAL battery where the
+-- friend has one. Cause seen in the user's log: coop_ch3's receiver sync ("R" -> PowerOn(nil, true)) marked our R6 as
+-- powered WITHOUT a battery, so the once-per-level mirror below never ran and the node never got power. A socket that
+-- reads HasPower while the node stays dark is switched off first (AReceiverBase::PowerOff(), 0 params). At most every
+-- 8 s, 4 times per level.
+local function cn_node_fix(fl, t, wnode)
+    local fgn = 0
+    for _, f in ipairs(fl) do fgn = fgn | (f.node or 0) end
+    if fgn & 1 == 0 or cn_node_bits() & 1 ~= 0 then CN.gdark = nil; return false end
+    CN.gdark = CN.gdark or t
+    if t - CN.gdark < 2 or t < (CN.grep_t or 0) or (CN.grep_n or 0) >= 4 then return false end
+    -- an EMPTY socket the friend has filled first; else one that reads powered (no battery / no effect) - switched off
+    -- and filled again with a real battery (alternating 6 / 4)
+    local pick, hp
+    for pass = 1, 2 do
+        for _, k in ipairs((pass == 2 and (CN.grep_n or 0) % 2 == 1) and { 4, 6 } or { 6, 4 }) do
+            local r = try(StaticFindObject, FIN_LVL .. "BP_ReceiverNew_C_" .. k)
+            if not pick and valid(r) and wnode & (1 << k) ~= 0 and t >= (CN.cpend[k] or 0) then
+                local h = try(function() return r.HasPower end) == true
+                if (pass == 1) ~= h then pick, hp = k, h end
+            end
+        end
+    end
+    if not pick then return false end
+    CN.grep_t, CN.grep_n = t + 8, (CN.grep_n or 0) + 1
+    local r = try(StaticFindObject, FIN_LVL .. "BP_ReceiverNew_C_" .. pick)
+    local rl = valid(r) and try(function() return r:K2_GetActorLocation() end)
+    if not rl then return false end
+    if hp then
+        pcall(function() r:PowerOff() end)
+        log("boss3 catnap: friend's green node is lit, ours dark - node socket %d switched off to be filled again", pick)
+    end
+    local bat = cn_free_battery(rl)
+    if bat then cn_fill(pick, bat, " - the friend's green node is lit, ours was dark"); return true end
+    log("boss3 catnap: friend's green node is lit, ours dark - no free battery for node socket %d", pick)
+    return false
+end
 local function cn_console(fl, enc)
     local t = now()
     if t < (CN.con_t or 0) then return end
@@ -1016,7 +1111,11 @@ local function cn_console(fl, enc)
         if f.run then want = want | ((f.slots or 0) & 15) end
         wnode = wnode | ((f.slots or 0) & 80)                 -- (node sockets 4 + 6: any friend, fight or not)
     end
+    if cn_node_fix(fl, t, wnode) then return end
     local mine = cn_slots()
+    -- (1.9.0 live test: the friend's slot bit came 0.4 s BEFORE coop_ch3 put his battery copy into our slot, so a
+    -- second battery (one the console needs later) was put in and the copy landed on top: wait 1.2 s for the copy)
+    for k = 0, 6 do if (want | wnode) & (1 << k) == 0 or mine & (1 << k) ~= 0 then CN.wsince[k] = nil end end
     -- a slot that held a battery in OUR fight is never filled again in this fight (a used-up battery stays used)
     for k = 0, 3 do if enc and mine & (1 << k) ~= 0 then CN.cfill[k] = 2 end end
     for _, k in ipairs({ 4, 6 }) do if mine & (1 << k) ~= 0 then CN.nseen[k] = true end end
@@ -1024,7 +1123,7 @@ local function cn_console(fl, enc)
     -- again is not mirrored: that battery is usually carried to the console next)
     for _, k in ipairs({ 4, 6 }) do
         local m = 1 << k
-        if wnode & m ~= 0 and mine & m == 0 and not CN.nseen[k] and not CN.nfill[k] and t >= (CN.cpend[k] or 0) then
+        if wnode & m ~= 0 and mine & m == 0 and not CN.nseen[k] and not CN.nfill[k] and t >= (CN.cpend[k] or 0) and CN.waited(k, t) then
             local r = try(StaticFindObject, FIN_LVL .. "BP_ReceiverNew_C_" .. k)
             local rl = valid(r) and try(function() return r:K2_GetActorLocation() end)
             local bat = rl and cn_free_battery(rl)
@@ -1035,7 +1134,7 @@ local function cn_console(fl, enc)
     if want == 0 then return end
     for k = 0, 3 do
         local m = 1 << k
-        if want & m ~= 0 and mine & m == 0 and (CN.cfill[k] or 0) < 2 and (enc or k == CON_START) and t >= (CN.cpend[k] or 0) then
+        if want & m ~= 0 and mine & m == 0 and (CN.cfill[k] or 0) < 2 and (enc or k == CON_START) and t >= (CN.cpend[k] or 0) and CN.waited(k, t) then
             if not enc then
                 local term = B.find("BP_SecurityTerminal_C")
                 local tc = term and num(try(function() return term.TutorialCurr end)) or 0
@@ -1134,14 +1233,32 @@ end
 local function cn_mute(on)
     if (CN.muted == true) == on then
         if on then
+            local t = os.clock()
+            local chk = t >= (CN.froz_t or 0)
+            if chk then CN.froz_t = t + 0.25 end
             for _, m in ipairs(cn_list()) do
                 if m.a.bHidden ~= true then m.a:SetActorHiddenInGame(true); CN.mhid[m.path] = true end
+                -- (1.9.0, playtest 12-11: the muted follower was killed while one of HIS OWN hidden cats had been in the
+                -- attack state for 15 s, all real=false) an own cat that starts an attack (state 2, hatch 3) is frozen
+                -- where it is (CustomTimeDilation 0 - a plain property, no anim call) and its kill magnet is switched
+                -- off (ANappyCatBase::SetKillMagnetOn(bool)); it runs on again when we are no longer muted
+                if chk then
+                    local st = num(try(function() return m.a.CurrentCatState end)) or 0
+                    if st == 2 or st == 3 or CN.froz[m.path] then
+                        if not CN.froz[m.path] then
+                            CN.froz[m.path] = true
+                            m.a.CustomTimeDilation = 0
+                            log("boss3 catnap: our muted cat %s started an attack (state %d) -> frozen, kill magnet off", short(m.path), st)
+                        end
+                        pcall(function() m.a:SetKillMagnetOn(false) end)
+                    end
+                end
             end
             -- (round 9 LIVE: a muted fight still spawned its boss cat ~4 s after the mute and killed the follower
-            -- ~50 s later - "DON'T BE SELFISH". The game can switch the real cat on again: re-send every 2 s.)
-            local t = os.clock()
+            -- ~50 s later - "DON'T BE SELFISH". The game can switch the real cat on again: re-send every 2 s -
+            -- 1.9.0: every 1 s)
             if t >= (CN.mute_next or 0) then
-                CN.mute_next = t + 2
+                CN.mute_next = t + 1
                 local mg = B.find("BP_NappyCatEncounterManager_C")
                 if mg then mg:SetRealCatEnabled(false); mg:SetCanHatchAttack(false) end
             end
@@ -1160,6 +1277,12 @@ local function cn_mute(on)
             if valid(c) then c:SetActorHiddenInGame(false) end
         end
         CN.mhid = {}
+        -- (1.9.0) frozen attackers run on (their kill magnet stays off for this attack - assumed, not verified: the game sets it per attack)
+        for path in pairs(CN.froz) do
+            local c = try(StaticFindObject, path)
+            if valid(c) then c.CustomTimeDilation = 1 end
+        end
+        CN.froz = {}
     end
     log("boss3 catnap: our own fight %s", on and "muted (the friend's fight is the shared one)" or "runs normally again")
 end
@@ -1245,7 +1368,8 @@ function CN.share(dt)
     cn_console(fl, enc)                             -- (round 10: console slots both ways)
     local sbits = cn_slots()
     local tut = cn_tut_bits()
-    local head = (" N3=%d,%d,%d,%d,%d,%d"):format(enc and 1 or 0, sbits, cn_sock_bits(), cn_hatch() and 1 or 0, tut, auth == myid and 1 or 0)
+    local head = (" N3=%d,%d,%d,%d,%d,%d,%d"):format(enc and 1 or 0, sbits, cn_sock_bits(), cn_hatch() and 1 or 0, tut, auth == myid and 1 or 0,
+        cn_node_bits())                                                   -- (1.9.0: 7th field = green node bits)
     -- tutorial progress is shared while OUR fight does not run: the friend furthest ahead leads (round 10: also while a
     -- friend's fight runs - a player who died/reloaded or joined late is at tutorial step 1 again, and the console only
     -- takes the mirrored start battery at the console step, LIVE b10)
@@ -1388,9 +1512,11 @@ function CN.reset()
     CN.sock, CN.sockb, CN.gr, CN.sapp, CN.gprev, CN.gapp, CN.gin, CN.sown = {}, {}, {}, {}, {}, {}, {}, {}   -- (round 9 corridor state)
     CN.vis, CN.src, CN.src_t, CN.torch_n, CN.torch_t, CN.shot = {}, nil, 0, nil, 0, nil   -- (level unloaded: the engine destroys the visual puppets)
     CN.dead_t, CN.reload_sent, CN.auth, CN.muted, CN.mhid, CN.tutn, CN.won_reset, CN.muted_at, CN.end_t, CN.won0 = nil, nil, nil, nil, {}, {}, nil, nil, nil, nil
-    CN.cfill, CN.con_t, CN.tut_started, CN.cpend, CN.nfill, CN.nseen = {}, nil, nil, {}, {}, {}   -- (round 10 console mirror)
+    CN.cfill, CN.con_t, CN.tut_started, CN.cpend, CN.nfill, CN.nseen = {}, nil, nil, {}, {}, {}
+    CN.wsince = {}   -- (round 10 console mirror)
     CN.hopen, CN.hwas, CN.hsent, CN.hjs0, CN.hpull, CN.hend_t = nil, nil, nil, nil, nil, nil                 -- (round 10 hatch)
     CN.enc_seen, CN.enc_off, CN.win_sent, CN.fwin, CN.grace_t, CN.grace_n, CN.gg_pawn = nil, nil, nil, nil, nil, nil, nil   -- (round 11)
+    CN.pool, CN.froz, CN.froz_t, CN.gdark, CN.grep_t, CN.grep_n, CN.gn, CN.gn_t = {}, {}, nil, nil, nil, nil, nil, nil   -- (1.9.0; the level's puppets die with it)
 end
 
 ------------------------------------------------------------------------------------------- module glue
