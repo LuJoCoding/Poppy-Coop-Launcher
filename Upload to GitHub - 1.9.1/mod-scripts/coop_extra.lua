@@ -2620,6 +2620,24 @@ end
 Coop.on("ping_popup", function(from, msg) popup(pname(from) .. ": " .. tostring(msg)) end)
 
 log("extras loaded (popups=%s physics=%s huggy=%s)", tostring(ENABLE_POPUPS), tostring(ENABLE_PHYSICS), tostring(ENABLE_HUGGY))
+-- 1.9.1: name the other mods that can crash the game together with any Lua mod (UE4SS 3.0.1: LoopAsync that calls
+-- ExecuteInGameThread all the time, see main.lua's CH3 loop). Log only, so a crash report shows it at once.
+pcall(function()
+    local f = io.open(P.MOD_DIR .. "\\..\\mods.txt", "r")
+    if not f then return end
+    local bad = {}
+    for line in f:lines() do
+        local m = line:match("^%s*([%w_%-]+)%s*:%s*1")
+        local s = m and m ~= "PoppyCoop" and io.open(P.MOD_DIR .. "\\..\\" .. m .. "\\Scripts\\main.lua", "r")
+        if s then
+            local code = (s:read("*a") or ""):gsub("%-%-[^\n]*", "")
+            s:close()
+            if code:find("LoopAsync%s*%(") and code:find("ExecuteInGameThread%s*%(") then bad[#bad + 1] = m end
+        end
+    end
+    f:close()
+    if #bad > 0 then log("WARNING: mod(s) %s run LoopAsync + ExecuteInGameThread - known to crash UE4SS 3.0.1 now and then", table.concat(bad, ", ")) end
+end)
 
 -- New Game: forget where doors, hatches, gates and props were left (they were put back there after every
 -- load - in the new game too)

@@ -7,7 +7,7 @@ It's free to play, with no account needed. You just need the launcher.
 
 ## Download
 
-Download **`PoppyCoop_Launcher_1.9.0.zip`**
+Download **`PoppyCoop_Launcher_1.9.1.zip`**
 from this folder (or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
 
 Windows may show "Windows protected your PC" because the launcher isn't signed:
@@ -112,6 +112,13 @@ puzzle steps, inventory, item pickups, moving parts with sane values). Anything 
 - Rule of thumb: no engine errors in normal play. Each error leaks memory in UE4SS 3.0.1 and eventually crashes the game.
 
 ## Changelog
+
+### 1.9.1
+- **Fewer crashes** - found and fixed a crash in UE4SS itself (the mod loader) that could hit at any moment in Chapters 1-3.
+- **Chapter 3: CatNap chase in the GPZ** - when it starts for one of you, the real chase now starts for the other one too.
+- **Chapter 3: batteries** - your friend now sees the blue battery in your hand, and batteries are held at hand height. In the final fight every battery is in the same place for both of you.
+- **Chapter 3: CatNap fight** - no more deaths by an invisible CatNap. You see each other's flares, if one of you wins you both get the ending, and if you die you come back to the fight.
+- **Leaving the arena is deadly** - for both of you. CatNap comes for whoever runs away!
 
 ### 1.9.0
 - **Chapter 1: fewer crashes** - removed a background check that was probably behind the recent crashes.

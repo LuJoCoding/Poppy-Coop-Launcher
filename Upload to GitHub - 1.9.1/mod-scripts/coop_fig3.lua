@@ -145,7 +145,8 @@ F.CARRY = {
     near = 95,      -- the carrying hand counts as "back at the GrabPack" this close to the friend's pawn (cm)
     elev = 0,       -- forearm angle while carrying (degrees, level)
     fwd = 21,       -- battery centre this far in front of the hand's wrist (half its depth + the palm)
-    up = 17,        -- battery top (= actor origin) this far above the wrist: the palm lies on its upper face
+    up = 43,        -- battery top (= actor origin) this far above the wrist: its middle (-35) at the palm (1.9.1, user; was 17)
+    blue_up = 61, blue_fwd = 26,    -- the blue one is bigger: 53 x 53 x 113 cm, middle 53.5 below its origin (measured)
     other_fwd = 22, -- other carryables (cubes, plugs, ...): their origin in front of the hand
     match = 220,    -- a BT battery belongs to the figure whose sent position is this close (cm)
 }
@@ -676,6 +677,65 @@ local function bat_actor(id)
     if not (a and a:IsValid()) or (o.addr and a:GetAddress() ~= o.addr) then return nil end
     return a
 end
+-- 1.9.1: a friend's blue battery (" XB=", coop_ch3 DoorCls.blue_token): one look-only copy per player
+F.XB = {}
+F.XB_MESH = "/Game/World/Environment/Assets/Gameplay/Battery_Box/Models/SM_Battery_Intense.SM_Battery_Intense"
+function F.blue_tick()
+    local seen = {}
+    if not Game.loading then
+        for id, pl in pairs(P.Net and P.Net.players or {}) do
+            local s = pl.state
+            local x, y, z, yw, held
+            if type(s) == "string" and s:find(" XB=", 1, true) and s:match("^%S+ %S+ %S+ %S+ %S+ %d+ (%S+)") == Game.map then
+                x, y, z, yw, held = s:match(" XB=(%-?%d+),(%-?%d+),(%-?%d+),(%-?%d+),(%d)")
+            end
+            if x then
+                x, y, z, yw = tonumber(x), tonumber(y), tonumber(z), tonumber(yw)
+                if held == "1" then
+                    local best, bd = nil, F.CARRY.match * F.CARRY.match
+                    for _, cr in pairs(Carry) do
+                        local d = (cr.sx - x) ^ 2 + (cr.sy - y) ^ 2
+                        if d < bd then best, bd = cr, d end
+                    end
+                    if best then
+                        local k = best.kc
+                        local d = F.CARRY.blue_fwd - F.CARRY.fwd
+                        x = x + (best.x + d * cos(rad(best.yaw)) - x) * k
+                        y = y + (best.y + d * sin(rad(best.yaw)) - y) * k
+                        z = z + (best.z + F.CARRY.blue_up - z) * k
+                        yw = yw + (best.yaw - best.syaw) * k
+                    end
+                end
+                local g = F.XB[id]
+                local a = g and StaticFindObject(g.path)
+                if g and not (a and a:IsValid() and a:GetAddress() == g.addr) then F.XB[id], g, a = nil, nil, nil end
+                if not g and os.clock() >= (F.xb_next or 0) then
+                    F.xb_next = os.clock() + 2
+                    local mesh = StaticFindObject(F.XB_MESH)
+                    local world = Game.pawn and Game.pawn:IsValid() and Game.pawn:GetWorld()
+                    if mesh and mesh:IsValid() and world and world:IsValid() then
+                        a = spawn_sm(world, mesh, x, y, z, nil)
+                        if a then
+                            F.XB[id] = { path = a:GetFullName():match("^%S+ (.+)$"), addr = a:GetAddress() }
+                            log("figure: player %s carries a blue battery - copy shown", tostring(id))
+                        end
+                    elseif not F.xb_miss then F.xb_miss = true; log("figure: blue battery mesh not loaded here") end
+                end
+                if a then
+                    seen[id] = true
+                    a:K2_SetActorLocationAndRotation({ X = x, Y = y, Z = z }, { Pitch = 0, Yaw = yw, Roll = 0 }, false, {}, true)
+                end
+            end
+        end
+    end
+    for id, g in pairs(F.XB) do
+        if not seen[id] then
+            F.XB[id] = nil
+            local a = StaticFindObject(g.path)
+            if a and a:IsValid() and a:GetAddress() == g.addr then a:K2_DestroyActor() end
+        end
+    end
+end
 local BT_PAT = " BT=(%-?[%d.]+),(%-?[%d.]+),(%-?[%d.]+),(%-?[%d.]+),(%-?[%d.]+),(%-?[%d.]+),(%S+)"
 function F.carry_tick()
     if not next(Carry) or Game.loading then return end
@@ -812,7 +872,11 @@ local function scan_hands(pawn)
     elseif #list == 1 and HS.tries >= 3 then          -- one hand only (the other one not given yet / destroyed)
         list[1].side = list[1].lat > 0 and "R" or "L"; HS.list = list
     end
-    if HS.list or HS.tries >= 8 then
+    -- (1.9.1: every hand switch scans again - the same result is logged at most once a minute)
+    local key = #list .. (HS.list and ((HS.list[1].side or "?") .. (HS.list[2] and HS.list[2].side or "")) or "rejected")
+    local t = P.game_time()
+    if (HS.list or HS.tries >= 8) and (key ~= HS.log_key or t - (HS.log_at or -100) > 60) then
+        HS.log_key, HS.log_at = key, t
         log("figure: own GrabPack hands found: %d by %s (%s)", #list, (list[1] and list[1].gun) and "gun" or "position", HS.list and (HS.list[1].side .. "=" .. ("%.0f"):format(HS.list[1].lat)
             .. (HS.list[2] and (" " .. HS.list[2].side .. "=" .. ("%.0f"):format(HS.list[2].lat)) or "")) or "rejected")
     end
@@ -879,6 +943,7 @@ function F.wire_corners(e, a, l)
 end
 function F.hand_tokens()
     local pawn = Game.pawn
+    F.hand_out = false                                  -- (1.9.1: one of our hands is out / holds something - coop_ch3 blue_token)
     if not valid(pawn) or Game.dead then return "" end
     if not HS.list then
         if P.game_time() >= HS.next and HS.tries < 8 then scan_hands(pawn) end
@@ -925,6 +990,7 @@ function F.hand_tokens()
             return out
         end
     end
+    F.hand_out = out ~= ""
     return out
 end
 -- 1.8.8: " GM=1" while we wear the gas mask (APrototypeCharacter::bGasMaskOn; checked once a second is plenty)
@@ -1057,7 +1123,7 @@ end
 if F.on and not P.Fig3_hooked then                -- (once: a reloaded file (dev) keeps the same handlers)
     P.Fig3_hooked = true
     table.insert(P.Handlers.state, function() local f = P.Fig3; return f and f.on and (f.hand_tokens() .. f.mask_token() .. f.look_token()) or "" end)
-    table.insert(P.Handlers.tick, function() local f = P.Fig3; if f and f.carry_tick then f.carry_tick() end; if f and f.look_tick then f.look_tick() end end)   -- (main pcalls handlers)
+    table.insert(P.Handlers.tick, function() local f = P.Fig3; if f and f.carry_tick then f.carry_tick() end; if f and f.blue_tick then f.blue_tick() end; if f and f.look_tick then f.look_tick() end end)   -- (main pcalls handlers)
     table.insert(P.Handlers.unload, function() local f = P.Fig3; if f and f.HS then f.HS.list, f.HS.tries, f.HS.next = nil, 0, 0 end; if f and f.WS then for k in pairs(f.WS) do f.WS[k] = nil end end; if f and f.BatA then for k in pairs(f.BatA) do f.BatA[k] = nil end end; if f and f.Carry then for k in pairs(f.Carry) do f.Carry[k] = nil end end end)
 end
 

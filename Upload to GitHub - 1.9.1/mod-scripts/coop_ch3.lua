@@ -169,7 +169,7 @@ local function remember(key, val)
     Ledger[key] = val
 end
 -- merge a received value; true = it is news (newer than what we knew)
-local function merge(key, val)
+local function merge(key, val, live)
     local old = Ledger[key]
     local k = key:sub(1, 1)
     if NUMERIC[k] then
@@ -188,7 +188,7 @@ local function merge(key, val)
     elseif k == "E" then
         if gen_rank(val) < 0 then return false end
         if old ~= nil and gen_rank(val) <= gen_rank(old) then return false end
-    elseif old == val then return false end
+    elseif old == val and not (live and k == "Y") then return false end   -- (1.9.1: Y = put back where it was: apply again)
     remember(key, val)
     return true
 end
@@ -842,6 +842,7 @@ local function apply_obj(o, kind, first)
         -- our copy of that battery to where the friend's came to rest (not while we carry it, not if it is there)
         -- "x,y,z" (1.8.4) or "x,y,z,pitch,yaw,roll" (1.8.5: the exact transform, sent the moment it was let go)
         local x, y, z, rp, ry, rr, seat = tostring(v):match("^(%-?[%d.]+),(%-?[%d.]+),(%-?[%d.]+),?(%-?[%d.]*),?(%-?[%d.]*),?(%-?[%d.]*),?(%d?)$")
+        if DoorCls.nb(o.id) then return end                     -- (1.9.1: the Final's batteries are coop_boss3's NB)
         if not x or o.seen.held or now() - (o.y_sent_at or -100) < 3 then return end   -- (both at once: ours stays)
         local to = { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) }
         local rot = tonumber(ry) and { Pitch = tonumber(rp) or 0, Yaw = tonumber(ry), Roll = tonumber(rr) or 0 }
@@ -867,6 +868,7 @@ local function apply_obj(o, kind, first)
         n, secs = tonumber(n), tonumber(secs)
         if not n or n <= (o.wn or 0) then return end
         o.wn = n
+        if Game.map == M_FIN and P.Boss3 and P.Boss3.CN and P.Boss3.CN.green_on and P.Boss3.CN.green_on() then return end   -- (1.9.1)
         if o.seen.act or first or W_NOT_LIVE then return end   -- (timed: an old one is never replayed - load / catch-up)
         local a = fresh(o)
         local c = a and a.GreenPowerReceiver
@@ -998,6 +1000,7 @@ local function detect(o, cur)
     if o.k == "batt" then
         o.home = o.home or s.pos
         if not field_on("Y") then return end
+        if DoorCls.nb(o.id) then o.home, o.seated, o.phys_off = cur.pos, nil, nil; return end   -- (1.9.1: see DoorCls.nb)
         if now() < (o.bt_until or 0) then o.home = cur.pos; return end   -- (a friend carries it: theirs, not news)
         -- 1.8.5: let go of (put into a socket / dropped): the exact transform goes out NOW
         if s.held and not cur.held then
@@ -1061,6 +1064,8 @@ local function detect(o, cur)
     end
     if o.k == "green" then
         if not field_on("W") then return end
+        if Game.map == M_FIN and P.Boss3 and P.Boss3.CN and P.Boss3.CN.green_on and P.Boss3.CN.green_on() then return end   -- (1.9.1: the
+        -- Final's corridor receivers go through coop_boss3's "b3 G" only - both at once powered one twice / echoed it)
         if cur.act and not s.act and now() >= (o.w_quiet or 0) then
             local ln = tonumber(tostring(Ledger["W " .. o.id] or ""):match("^(%d+)")) or 0
             o.wn = math.max(o.wn or 0, ln) + 1
@@ -1285,6 +1290,30 @@ local Session = { tags_read = false }
 -- Final arena's elevator down to the ending checks it (verified 2026-11-30: tag granted live in the Final -> the
 -- elevator button works without fighting there). Only while no boss fight runs in this world.
 local TAG_ALSO = { ["Playtime.GPZ.CatnapDefeated"] = M_FIN }
+-- 1.9.1: what the fight's end leaves behind. A player who came to the Final with F6 from far earlier in his own story gets
+-- these into his save with the next area change (the ending grants them): the first GPZ visit of his own story would then be
+-- "after CatNap", and Items.GreenHandDestroyed takes his green hand away. So (a) a friend's are only taken in the GPZ when we
+-- were in the Final this session or our own story is there, (b) after an F6 trip into the Final (P.fin.go, which notes what
+-- was there before: P.fin.before) those that came on top are taken out again in the next area that is not the GPZ. Without
+-- such a trip nothing is ever removed: the tags may be our own progress.
+P.late_tags = { CP = 34, ["Playtime.GPZ.CatnapDefeated"] = true, ["Playtime.GPZ.RestoredGas"] = true, ["Playtime.GPZ.Fixed"] = true,
+    ["Playtime.Items.GreenHandDestroyed"] = true }
+function P.late_tags.own(gs)                          -- is our own story at the Final already? (nil = can't tell now)
+    local id = tonumber(try(function() return gs:GetCheckpointID() end))
+    if not id then return nil end
+    return id >= P.late_tags.CP
+end
+function P.late_tags.clean(gs, cur)                   -- at the first tag read of a world, before anything is told to the friends
+    local before = P.fin.before
+    if not before or Game.map == M_GPZ or Game.map == M_FIN or P.late_tags.own(gs) ~= false then return end
+    for _, t in ipairs({ "Playtime.GPZ.CatnapDefeated", "Playtime.GPZ.RestoredGas", "Playtime.GPZ.Fixed", "Playtime.Items.GreenHandDestroyed" }) do
+        if cur[t] and not before[t] then
+            gs:RevokeGameTag(gs, { TagName = FName(t) }, false)       -- (WorldContext, Tag, bFireDelegate) static
+            cur[t] = nil
+            log("ch3: %s taken out of our own story again (it came from a friend's CatNap fight, our checkpoint is before it)", t)
+        end
+    end
+end
 local function apply_tag(t, v, from)
     if v ~= "1" or state_tag(t) then return true end
     local also = TAG_ALSO[t] == Game.map
@@ -1293,6 +1322,10 @@ local function apply_tag(t, v, from)
     local gs = game_state()
     if not gs or TagSeen == nil then return false end
     if TagSeen[t] then return true end
+    if P.late_tags[t] == true and not also and not P.fin.seen and P.late_tags.own(gs) == false then
+        log("ch3: friend's story tag %s not taken: our own story is before the CatNap fight", t)
+        return true
+    end
     if P.crumb then P.crumb("ch3: tag " .. t) end
     -- APlaytimeGameState::GrantGameTag(UObject* WorldContext, FGameplayTag Tag, bool bFireDelegate) (static)
     gs:GrantGameTag(gs, { TagName = FName(t) }, true)
@@ -1307,6 +1340,13 @@ local function read_tags(gs, tnow)
     local ok = pcall(function() gs.GameTags.GameplayTags:ForEach(function(_, e) list[#list + 1] = e:get().TagName:ToString() end) end)
     if not ok then return end
     local cur = {}
+    if Game.map == M_FIN then P.fin.seen = true end
+    if TagSeen == nil then
+        local has = {}
+        for _, t in ipairs(list) do has[t] = true end
+        pcall(P.late_tags.clean, gs, has)
+        for i = #list, 1, -1 do if not has[list[i]] then table.remove(list, i) end end
+    end
     for _, t in ipairs(list) do
         cur[t] = true
         if not TagLogged[t] and TagLogN < 300 then
@@ -1400,6 +1440,9 @@ local function cp_take(map, cur, id)
     return false, ("ours (%d) is as far or further in the story"):format(cur)
 end
 local function apply_cp(map, id, from)
+    -- 1.9.1: never in the Final: SetCheckpointID writes the own save, and the trigger's id there is not what its property says
+    -- (LIVE: own save "Intro 4" became "Intro 2"). The respawn in the Final works without it (P.fin).
+    if map == M_FIN then return true end
     if not opt("share_checkpoints") or not id or map ~= Game.map then return true end   -- (taken when we get to that map)
     if visited(map)[id] then return true end                -- we were there already: it is behind us
     local gs = game_state()
@@ -1430,7 +1473,7 @@ end
 local function read_cp(gs)
     local id = tonumber(try(function() return gs:GetCheckpointID() end))
     local map = Game.map
-    if not id or not map or map == "?" then return end
+    if not id or not map or map == "?" or map == M_FIN then return end   -- (1.9.1: the Final's is never shared, see apply_cp)
     local key = "C " .. map
     local seq, lid = cp_val(Ledger[key])
     local V = visited(map)
@@ -1703,14 +1746,10 @@ end
 -- with F6 and had no blue battery -> bCanStart=false on him, the volume handler did nothing, no CatNap, and no
 -- battery for the elevator. Also: the chase tag goes away again soon -> "ours runs already" (TagSeen) missed a
 -- running chase, so a friend's event started a SECOND chase on a player whose own one already ran (session 1).
--- Now: the chase seen here (tag new in this GPZ world, once) -> "B <GPZ>:GPZ_CatNapChase". The friend (live, in the
--- GPZ, his chase not run in this world - B.gpz_had stays set for the world): his free blue battery (or a new one,
--- spawned) is put into the doorway volume, CanStartCatnapChase is asked again for up to 3 s (overlaps can update a
--- frame later), then the volume handler is called with his pawn. After the cutscene that battery lies at the
--- doorway: he carries it to the elevator receiver C_0 himself. Each player rides his own elevator (C_1/C_3 NO_SYNC).
+-- Now: the chase seen here (tag new in this GPZ world, once) -> "B <GPZ>:GPZ_CatNapChase"; the friend (live, in the
+-- GPZ, his chase not run in this world - B.gpz_had stays set for the world) starts the same scene: LS.gpz_step.
+-- Each player rides his own elevator (C_1/C_3 NO_SYNC).
 LS.GPZ_CHASE, LS.GPZ_TAG = "GPZ_CatNapChase", "Playtime.GPZ.CatNapChaseStart"
-LS.GPZ_VOL = "BndEvt__MP_GasProductionZone_Functionality_BP_CutsceneTriggerVolume_C_1_K2Node_ActorBoundEvent_0_ActorBeginOverlapSignature__DelegateSignature"
-LS.GPZ_BAT = "/Game/Blueprints/GameAssets/Battery/BP_PickUpBattery_Intense.BP_PickUpBattery_Intense_C"
 function LS.gpz_tick(a)
     if Game.map ~= M_GPZ or TagSeen == nil or not LS.addr then return end
     local B, has = LS.B, TagSeen[LS.GPZ_TAG] == true
@@ -1735,58 +1774,29 @@ function LS.gpz_chase(a)
     B.gpz_go = { t0 = now(), step = 0 }
     LS.gpz_step(a)
 end
-function LS.gpz_can(a)
-    local t = {}
-    pcall(function() a:CanStartCatnapChase(t) end)
-    return t.bCanStart == true
-end
+-- 1.9.1 (user 12-14, LIVE): the REAL event instead of the battery trick. The doorway volume itself has
+-- Activate(out Success): with its prerequisite set it plays the game's own scene (red gas, objective RUN, CatNap comes
+-- out of the door and hunts) wherever the player stands - no battery, no teleport. The elevator needs
+-- no battery either (3 real runs in the logs: bInElevator 11-37 s after the start, twice without one in C_0).
 function LS.gpz_step(a)
     local B, G = LS.B, LS.B.gpz_go
+    if now() < (G.next or 0) then return end
+    G.next = now() + 0.5
     local vol, pawn = try(function() return a.BP_CutsceneTriggerVolume_C_1_CanStartCatnapChase_MERGED_RefProperty end), Game.pawn
-    if not (valid(vol) and valid(pawn)) then
-        if now() - G.t0 > 5 then B.gpz_go = nil; log("ch3: friend's GPZ CatNap chase: no doorway volume / pawn here") end
+    local late = now() - G.t0 > 20
+    if not (valid(vol) and valid(pawn)) or Game.dead then
+        if late then B.gpz_go = nil; log("ch3: friend's GPZ CatNap chase: no doorway volume / pawn here") end
         return
     end
-    local can = LS.gpz_can(a)
-    if not can and G.step == 0 then
-        G.step = 1
-        -- our blue battery into the doorway volume: a free one of ours, else a new one
-        local at = try(function() local l = vol:K2_GetActorLocation(); return { X = l.X, Y = l.Y, Z = l.Z } end)
-        local bat, how = nil, "none"
-        -- (not one in a hand, attached to something or sitting in a receiver: the elevator's C_0 may hold it)
-        local recv = {}
-        for _, r in ipairs(FindAllOf("BP_ReceiverNew_C") or {}) do local l = valid(r) and loc_of(r); if l then recv[#recv + 1] = l end end
-        for _, b in ipairs(FindAllOf("BP_PickUpBattery_Intense_C") or {}) do
-            local l = not bat and valid(b) and not try(function() return b:IsAttachedToHand() end)
-                and not valid(try(function() return b:GetAttachParentActor() end)) and loc_of(b)
-            if l then
-                local free = true
-                for _, rl in ipairs(recv) do if dist(l, rl) < 150 then free = false end end
-                if free then bat, how = b, "ours moved" end
-            end
-        end
-        if at and not bat then
-            local cls, world = StaticFindObject(LS.GPZ_BAT), try(function() return pawn:GetWorld() end)
-            if valid(cls) and valid(world) then
-                bat = try(function() return world:SpawnActor(cls, at, { Pitch = 0, Yaw = 0, Roll = 0 }) end)
-                how = valid(bat) and "spawned" or "spawn failed"
-            end
-        end
-        if at and valid(bat) then
-            pcall(function() bat:K2_SetActorLocation(at, false, {}, true) end)
-            can = LS.gpz_can(a)
-        end
-        G.how = how
-    end
-    if not can and now() - G.t0 < 3 then return end                    -- (asked again at the next look)
+    if vol.bTriggered == true then B.gpz_go, B.gpz_had = nil, true; log("ch3: friend's GPZ CatNap chase: our scene was triggered already"); return end
+    local t = {}
+    local ok, err = pcall(function() vol.bHasPrerequisiteOccurred = true; vol:Activate(t) end)
+    local yes = ok and t.Success == true
+    if not yes and not late then return end                            -- (asked again: e.g. another scene still runs)
     B.gpz_go = nil
-    LS.B.applying = true
-    local ok = pcall(function() a[(P.nm or tostring)(LS.GPZ_VOL)](a, vol, pawn) end)
-    LS.B.applying = false
-    log("ch3: friend's GPZ CatNap chase -> blue battery %s, bCanStart=%s, volume handler %s", tostring(G.how or "not needed"),
-        tostring(can), ok and "called" or "FAILED")
-    if ok and can and P.popup then pcall(P.popup, "CatNap is coming - run to the elevator!") end
-    if not can and P.popup then pcall(P.popup, "Your friend's CatNap chase could not start here - use F6 to follow") end
+    if yes then B.gpz_had = true end
+    log("ch3: friend's GPZ CatNap chase -> the real scene %s%s", yes and "started" or "did not start", ok and "" or " (" .. tostring(err) .. ")")
+    if P.popup then pcall(P.popup, yes and "CatNap is coming - run to the elevator!" or "Your friend's CatNap chase could not start here - use F6 to follow") end
 end
 function LS.b_apply(a)
     local B = LS.B
@@ -2262,6 +2272,13 @@ local function area_tp(name, map, hops)
             end
         end
     end
+    if not best and want == P.fin.LVL and P.fin.go(name) then
+        -- 1.9.1: no transition into the Final from here (only the GPZ elevator has one): straight there
+        AreaTp = { name = name, map = map, from = nil, from_map = Game.map, expect = M_FIN, t = gt, hops = hops or 0 }
+        log("ch3: going to %s in the Final from %s (checkpoint load, own save keeps its checkpoint)", name, tostring(Game.map))
+        if P.popup then pcall(P.popup, ("Going to %s's area..."):format(name)) end
+        return true
+    end
     if not best then
         -- (1.8.9) say why instead of "nobody to teleport to"; we stay where we are
         log("ch3: no way from %s to %s's area %s (by walking)", tostring(Game.map), name, map)
@@ -2275,8 +2292,72 @@ local function area_tp(name, map, hops)
     pawn:K2_SetActorLocation({ X = best.X, Y = best.Y, Z = best.Z }, false, {}, true)
     pcall(function() pawn.CharacterMovement.Velocity = { X = 0, Y = 0, Z = 0 } end)
     AreaTp = { name = name, map = map, from = me, from_map = Game.map, expect = MAPS[blv + 1], t = gt, hops = hops or 0 }
+    if blv == P.fin.LVL then pcall(P.fin.note) end       -- (1.9.1: the copy of the own save + its tags, as in P.fin.go)
     log("ch3: going to %s's area %s through the transition to %s", name, map, tostring(MAPS[blv + 1]))
     if P.popup then pcall(P.popup, ("Going to %s's area..."):format(name)) end
+    return true
+end
+-- 1.9.1 (playtest 2026-12-13: died in the CatNap fight -> respawned in his own save's Intro Tunnels, F6 "story-only
+-- area", locked out of the fight and the win). How the game does it (disassembled from the shipped PDB/exe):
+--  * APlaytimeGameState::ReloadFromCheckpoint() respawns at GameState.LastCheckpointData { ID, LevelSpawn }: the same level
+--    as PlaytimeGameInstance.CurrentLevel -> in place, else OpenLevel(that level). Every new world reads
+--    LastCheckpointData / tags / items again from the save. A transition (F6 too) keeps the checkpoint of the own save.
+--  * SetCheckpointIdAndMap(ID, Level) only changes that value in memory; SetCheckpointID(ID) and SaveGameProgress WRITE the save.
+-- So: while dead in the Final, the checkpoint in memory says "Final" -> the game's own death reload comes back to the
+-- arena, and the new world reads the own save's checkpoint again: the save file never gets the Final's checkpoint.
+P.fin = { LVL = 10, CP = 35 }     -- ELevelSpawn::FinalEncounter, its trigger's GetCheckpointID() (the property CheckpointID says 2)
+function P.fin.arm()
+    local gs = game_state()
+    if not gs then return nil end
+    gs:SetCheckpointIdAndMap(P.fin.CP, P.fin.LVL)     -- (uint8 ID, ELevelSpawn Map; memory only)
+    return gs
+end
+-- dead in the Final with a friend connected: the game's own respawn (some seconds later) loads the Final again
+function P.fin.on_dead()
+    local F = P.fin
+    if F.armed or Game.map ~= M_FIN or not next(P.Net.players) then return end
+    if P.crumb then P.crumb("ch3: final respawn") end
+    if F.arm() then
+        F.armed = true
+        log("ch3: died in the Final - the respawn comes back to the Final (own save untouched)")
+    end
+end
+-- once per session, before the first trip into the Final: a copy of the own save (the trip itself keeps its
+-- checkpoint, but the items / story tags of the fight end up in it, as after every area change)
+function P.fin.backup()
+    local F = P.fin
+    if F.saved then return end
+    F.saved = true
+    local dir = os.getenv("LOCALAPPDATA")
+    local f = dir and io.open(dir .. "\\Playtime_Chapter3\\Saved\\SaveGames\\Playtime.sav", "rb")
+    if not f then log("ch3: own save not found for a backup"); return end
+    local d = f:read("*a"); f:close()
+    local bak = dir .. "\\Playtime_Chapter3\\Saved\\SaveGames\\Playtime_before_final.bak"
+    if d:find("CatnapDefeated", 1, true) then         -- a save from after the fight never replaces an older copy
+        local old = io.open(bak, "rb")
+        if old then old:close(); return end
+    end
+    local g = #d > 0 and io.open(bak, "wb")
+    if g then g:write(d); g:close(); log("ch3: own save copied to Playtime_before_final.bak (%d bytes)", #d) end
+end
+-- before any F6 trip into the Final (checkpoint load or transition): the copy + our own story's "after the fight" tags
+function P.fin.note()
+    pcall(P.fin.backup)
+    P.fin.before = P.fin.before or {}                  -- (P.late_tags.clean)
+    if TagSeen then for t in pairs(TagSeen) do P.fin.before[t] = true end else P.fin.before = nil end
+end
+-- F6 to a friend in the Final from an area without a transition into it: the game's own checkpoint reload, with the
+-- Final as the checkpoint in memory only. Before that the progress is saved as at every transition (own checkpoint).
+function P.fin.go(name)
+    local gs = game_state()
+    local gi = try(function() return FindFirstOf("PlaytimeGameInstance") end)
+    if not gs or not valid(gi) or Game.dead then return false end
+    if P.crumb then P.crumb("ch3: to the final") end
+    P.fin.note()
+    gs:SaveGameProgress(false)                        -- (bool ShowUI) items / tags: the new world reads them from the save
+    gi.CurrentLevel = MAP_IDX[Game.map]                -- where we really are (else the game could respawn in place)
+    P.fin.arm()
+    gs:ReloadFromCheckpoint()                          -- (0 params) -> OpenLevel(MP_FinalEncounter_Main)
     return true
 end
 P.ch3_area_tp = function(name, map) return area_tp(name, map, 0) end
@@ -2371,7 +2452,7 @@ local function receive(r)
         LS.B.pend[key] = true
         return
     elseif not FIELDS[kind] then return end
-    if not merge(key, val) then return end
+    if not merge(key, val, r.live) then return end
     if kind == "C" then
         CpLive[key] = r.live or nil
         if not r.live then return end             -- catch-up: recorded (seq), never applied (REVIEW2 M2)
@@ -2522,7 +2603,8 @@ table.insert(P.Handlers.tick, function(dt, have)
         n = n + 1
     end
     if InHead > InTail and InTail > 0 then InHead, InTail = 1, 0 end   -- empty: the indices start over
-    if Game.dead then return end
+    if Game.dead then pcall(P.fin.on_dead); return end                  -- 1.9.1: respawn in the Final, not in the own save
+    if P.fin.armed then P.fin.armed = nil end
     if opt("sync_activations") then pcall(DoorCls.bat_tick, dt); pcall(DoorCls.turret_tick, dt); pcall(DoorCls.scan_in_tick); pcall(LS.b_hook_step); pcall(DoorCls.slide_in_tick, dt); pcall(DoorCls.slide_tick); pcall(DoorCls.aim_tick); pcall(DoorCls.hold_tick); pcall(DoorCls.ghost_tick, dt) end   -- 1.8.5: batteries / pole aim of friends
     dt = dt or 0
     timer_scan, timer_poll, timer_obj = timer_scan + dt, timer_poll + dt, timer_obj + dt
@@ -2597,6 +2679,37 @@ function DoorCls.addr_index()
     L.idx, L.idx_t = m, t + 1
     return m
 end
+-- 1.9.1 (user 12-14): the blue battery (BP_PickUpBattery_Intense_C) is spawned at runtime in ONE player's game, the
+-- friends have no such object: they saw an empty hand. The last one we carried goes out as " XB=x,y,z,yaw,<held 0/1>";
+-- coop_fig3 draws a look-only copy in the figure's hand / where it lies.
+-- Found by the battery's own IsAttachedToHand() (the hands' GetCarryingObject / GetGrabbedPrimitiveComponent stay empty
+-- for it, LIVE 12-14). FindAllOf costs ~15 ms here -> only asked 4 times after one of our hands went
+-- out / took something (coop_fig3 F.hand_out), then only the battery found is asked.
+DoorCls.XB = { n = 0, WHEN = { 0.3, 1, 2, 4 } }
+function DoorCls.blue_token()
+    local X, t = DoorCls.XB, now()
+    if Game.loading then return "" end
+    if X.map ~= Game.map then X.map, X.path, X.held, X.t0 = Game.map, nil, nil, nil end
+    if P.Fig3 and P.Fig3.hand_out then if not X.t0 then X.t0, X.n = t, 0 end else X.t0 = nil end
+    local a = X.path and try(StaticFindObject, X.path)
+    if X.path and not (valid(a) and a:GetAddress() == X.addr) then X.path, X.held, a = nil, nil, nil end
+    if X.t0 and not X.held and X.WHEN[X.n + 1] and t - X.t0 >= X.WHEN[X.n + 1] then
+        X.n = X.n + 1
+        for _, b in ipairs(FindAllOf("BP_PickUpBattery_Intense_C") or {}) do
+            if valid(b) and b:IsAttachedToHand() == true then
+                local ad = b:GetAddress()
+                if not X.path or ad ~= X.addr then log("ch3: blue battery in our hand - shown to the friends") end
+                X.path, X.addr, X.held, a = b:GetFullName():match("^%S+ (.+)$"), ad, true, b
+                break
+            end
+        end
+    end
+    if not X.path then return "" end
+    X.held = a:IsAttachedToHand() == true
+    local l, r = a:K2_GetActorLocation(), a:K2_GetActorRotation()
+    if X.held then P.CH3.bat_at = { X = l.X, Y = l.Y, Z = l.Z, t = t } end
+    return (" XB=%.0f,%.0f,%.0f,%.0f,%d"):format(l.X, l.Y, l.Z, r.Yaw, X.held and 1 or 0)
+end
 function DoorCls.hand_held()
     local out = {}
     local F = P.Fig3
@@ -2607,13 +2720,27 @@ function DoorCls.hand_held()
         local h = try(StaticFindObject, e.path)
         if valid(h) and try(function() return h:GetAddress() end) == e.addr then
             local c = h:GetCarryingObject()
-            if valid(c) then local id = idx[c:GetAddress()]; if id then out[id] = "attached" end end
+            if valid(c) then
+                local ad = c:GetAddress()
+                local id = idx[ad]
+                if id then out[id] = "attached" end
+            end
             local g = h:GetGrabbedPrimitiveComponent()
             local ow = valid(g) and g:GetOwner()
-            if valid(ow) then local id = idx[ow:GetAddress()]; if id then out[id] = out[id] or "grabbed" end end
+            if valid(ow) then local ad = ow:GetAddress(); local id = idx[ad]; if id then out[id] = out[id] or "grabbed" end end
         end
     end
     return out
+end
+-- 1.9.1 (playtest 12-13): the 5 batteries of the Final are kept equal by coop_boss3 (NB: who moved each one last and
+-- where it is now - hand, socket, floor). "mine" / "theirs" / "none" for such a battery while every friend there has it
+-- too; nil = any other object, or a friend with an older version (then Y + BT alone, as before). With NB only the BT
+-- motion of the owner is used here: Y lost batteries (a Y with the same place as before was "no news" -> friend's
+-- battery put back into the same socket fell out here: BP_PickUpBattery_C_0, steam socket 0, 17:40:00)
+function DoorCls.nb(id)
+    if Game.map ~= M_FIN then return nil end
+    local CN = P.Boss3 and P.Boss3.CN
+    return CN and CN.nb_of and CN.nb_of(id) or nil
 end
 function DoorCls.live_out()
     local L, t = DoorCls.LV, now()
@@ -2642,7 +2769,7 @@ function DoorCls.live_out()
     do
         local c1, cap = os.clock(), L.NEAR or 6
         for id, o in pairs(Objs) do
-            if cap <= 0 then break end
+            if cap <= 0 or os.clock() - c1 > 0.004 then break end   -- 1.9.1: the first StaticFindObject of a path costs 5-25 ms
             -- (only what was last seen near us: no UE calls for the 50+ blocks elsewhere in the area - ~3 ms before)
             local p0 = o.seen and o.seen.pos
             if o.k == "batt" and t >= (o.lv_next or 0) and not L.live[id] and L.pawn and (not p0 or dist(p0, L.pawn) < 700) then
@@ -2659,7 +2786,7 @@ function DoorCls.live_out()
     local out, n = "", 0
     for id, e in pairs(L.live) do
         local o = Objs[id]
-        local a = o and o.k == "batt" and t >= (o.bt_until or 0) and fresh(o)
+        local a = o and o.k == "batt" and t >= (o.bt_until or 0) and DoorCls.nb(id) ~= "theirs" and fresh(o)
         if not a then L.live[id] = nil
         else
             local l, r = a:K2_GetActorLocation(), a:K2_GetActorRotation()
@@ -2689,6 +2816,8 @@ table.insert(P.Handlers.state, function()
     local c0 = os.clock()
     local ok, r = pcall(DoorCls.live_out)
     if ok and r then out = r end
+    local okb, xb = pcall(DoorCls.blue_token)
+    if okb then out = out .. xb end
     local ms = (os.clock() - c0) * 1000
     if ms > 2 and now() >= (DoorCls.LV.slow_log or 0) then DoorCls.LV.slow_log = now() + 10; local L = DoorCls.LV
         log("slow: ch3 carry tracking %.1f ms (hands %.1f, scan %.1f ms / %d near, %d live)", ms, (L.prof_h or 0) * 1000,
@@ -2698,12 +2827,38 @@ end)
 -- is this battery / carryable in OUR hand? IsAttachedToHand() read false in one live hold test (2026-12-02), so
 -- also: attached to a hand actor, or moving right next to us (nobody else moves our copy - the friend's copy only
 -- moves while THEY carry it: o.bt_until). Sets o.carry_until for the rest/release logic (read_one).
+-- 1.9.1 (LIVE race test): when the hand loses a battery because our copy was moved away, the game's IsAttachedToHand()
+-- stays true for good (a native byte, not resettable). So a battery only counts as held when a hand really has it.
+function DoorCls.bat_held(a)
+    if a:IsAttachedToHand() ~= true then return false end
+    if not a:GetFullName():find("PickUpBattery", 1, true) then return true end
+    local C, t = DoorCls.hd_c, now()
+    if not C or t >= C.t then
+        C = { t = t + 2, h = {} }
+        for _, h in ipairs(FindAllOf("WiredHand") or {}) do
+            if valid(h) and not h:GetFullName():find("Default__", 1, true) then C.h[#C.h + 1] = h end
+        end
+        DoorCls.hd_c = C
+    end
+    local ad, any = a:GetAddress(), false
+    for _, h in ipairs(C.h) do
+        if valid(h) then
+            any = true
+            local c = h:GetCarryingObject()
+            if valid(c) and c:GetAddress() == ad then return true end
+            local g = h:GetGrabbedMagnetComponent()
+            local go = valid(g) and g:GetOwner()
+            if valid(go) and go:GetAddress() == ad then return true end
+        end
+    end
+    return not any
+end
 function DoorCls.carried(o, a)
     local t = now()
     local l = a:K2_GetActorLocation()
     local prev = o.bt_prev
     o.bt_prev = l and { X = l.X, Y = l.Y, Z = l.Z }
-    local held = a:IsAttachedToHand() == true
+    local held = DoorCls.bat_held(a)
     if not held then
         local par = a:GetAttachParentActor()                       -- AActor::GetAttachParentActor() (no params)
         held = valid(par) and par:GetFName():ToString():find("Hand", 1, true) ~= nil
@@ -3048,14 +3203,14 @@ function DoorCls.bat_tick(dt)
         elseif t > (o.bt_until or 0) then
             DoorCls.BTP[id] = nil
             local a = fresh(o)
-            if a and o.phys_off and not o.seated then DoorCls.phys(o, a, true) end
+            if a and o.phys_off and not o.seated and not DoorCls.nb(id) then DoorCls.phys(o, a, true) end
         end
     end
     if not seen then return end
     local k = math.min(1, dt * 14)
     for id, v in pairs(seen) do
         local o = Objs[id]
-        local a = o and o.k == "batt" and fresh(o)
+        local a = o and o.k == "batt" and DoorCls.nb(id) ~= "mine" and fresh(o)
         if a and not a:IsAttachedToHand() then
             local T = { X = v[1], Y = v[2], Z = v[3] }
             local S = o.bts
@@ -3275,6 +3430,7 @@ P.CH3 = { Ledger = Ledger, Order = Order, stats = stats, Objs = function() retur
     tag_map = tag_map, LS = LS, Dome = Dome, DoorCls = DoorCls,
     -- 1.8.2: CatNap is beaten and we are in the GPZ = the ending sequence (it sets the player "not alive" for its
     -- fades: no death, no spectator camera there)
+    tag_seen = function(t) return TagSeen ~= nil and TagSeen[t] == true end,      -- 1.9.1 (coop_boss3: the win)
     in_ending = function() return Game.map == M_GPZ and TagSeen ~= nil and TagSeen["Playtime.GPZ.CatnapDefeated"] == true end,
     dump = function()
         local n, m = 0, 0
