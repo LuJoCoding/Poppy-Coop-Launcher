@@ -1,5 +1,5 @@
 [README.md](https://github.com/user-attachments/files/36937807/README.md)
-![PoppyCoop - Poppy Playtime Multiplayer Mod](banner.png)
+![PoppyCoop - Poppy Playtime Multiplayer Mod](banner.jpeg)
 
 # PoppyCoop - Poppy Playtime Multiplayer Mod (Online Co-op)
 
