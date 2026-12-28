@@ -10,7 +10,7 @@ Chapters 1, 2 and 3 on PC, plus Chapter 5 in beta. No account needed. You just n
 
 > Fan-made. Not affiliated with or endorsed by Mob Entertainment.
 
-⭐ **Enjoying the mod? Please give this repo a star** (button at the top right). It's free and helps other players find PoppyCoop!
+⭐ **Enjoying the mod? Please give this repo a star**. It's free and helps other players find PoppyCoop!
 
 ## Chapters
 
