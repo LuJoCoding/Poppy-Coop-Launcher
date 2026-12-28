@@ -1,19 +1,58 @@
-# Poppy Playtime Co-op (PoppyCoop)
+[README.md](https://github.com/user-attachments/files/36937807/README.md)
+![PoppyCoop - Poppy Playtime Multiplayer Mod](banner.png)
 
-An unofficial online co-op mod for **Poppy Playtime Chapter 1** and **Chapter 2 (beta)** on PC (Steam) - and, as an experiment, **Chapters 3-5**.
-It's free to play, with no account needed. You just need the launcher.
+# PoppyCoop - Poppy Playtime Multiplayer Mod (Online Co-op)
+
+**Play Poppy Playtime with your friends!** PoppyCoop is a free online multiplayer mod for Poppy Playtime
+Chapters 1, 2 and 3 on PC, plus Chapter 5 in beta. No account needed. You just need the launcher.
+
+### [⬇️ Download the latest version](https://github.com/LuJoCoding/Poppy-Coop-Launcher/releases/latest)
 
 > Fan-made. Not affiliated with or endorsed by Mob Entertainment.
 
-⭐ **Enjoying the mod? Please give this repo a star** (button at the top right) - it's free and helps other players find PoppyCoop!
+⭐ **Enjoying the mod? Please give this repo a star** (button at the top right). It's free and helps other players find PoppyCoop!
+
+## Chapters
+
+| Chapter | Status |
+| --- | --- |
+| **Chapter 1** | ✅ Playable |
+| **Chapter 2** | ✅ Playable |
+| **Chapter 3** | ✅ Playable |
+| **Chapter 4** | 🧪 Experimental: you see each other, but doors, puzzles and items aren't shared yet |
+| **Chapter 5** | 🚧 Beta: story progress is shared, but expect bugs |
+
+## Features
+
+- **See your friends** as full figures with GrabPack, animations and their own colour
+- **Shared world:** doors, levers, power, puzzles, items, enemies and checkpoints
+- **2, 3 or more players** in one room
+- **Teleport** to a friend, **ping** a spot and **chat** in the game
+- **Easy launcher:** finds the game, installs the mod and updates itself
+- **Windows, Steam Deck and Linux** (with its own AppImage)
 
 ## Download
 
-Download the latest **[`PoppyCoop_Launcher_1.9.1.zip`](Upload%20to%20GitHub%20-%201.9.1/PoppyCoop_Launcher_1.9.1.zip)**
-(folder `Upload to GitHub - 1.9.1`, or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
+1. Download the launcher zip from the **[latest release](https://github.com/LuJoCoding/Poppy-Coop-Launcher/releases/latest)**
+   (not "Source code") and unzip it.
+2. Run **`PoppyCoopLauncher.exe`**.
 
 Windows may show "Windows protected your PC" because the launcher isn't signed:
-click **More info → Run anyway**. The same exe also runs on Linux / Steam Deck through Proton.
+click **More info → Run anyway**.
+
+### Steam Deck and Linux
+
+PoppyCoop officially supports Steam Deck and Linux with its own AppImage. You need Steam with Proton installed.
+
+1. On Steam Deck, switch to **Desktop Mode**.
+2. Download **`PoppyCoop_Launcher.AppImage`** from the **[latest release](https://github.com/LuJoCoding/Poppy-Coop-Launcher/releases/latest)**.
+3. Right-click it → **Properties** → allow executing (or `chmod +x`).
+4. Double-click it. It runs the launcher through Proton by itself.
+
+### Your game
+
+You need to own the chapters you want to play. Steam versions are found automatically. With other versions,
+such as Epic Games, you pick the game folder yourself.
 
 ## How to play
 
@@ -42,9 +81,8 @@ automatically when you press PLAY.
   Hosting needs UDP port 27777 forwarded in your router and a real public IPv4 address (not DS-Lite).
 - **Launcher settings** (bottom left): language (English / Deutsch), theme (Dark / Midnight / Light), accent colour,
   animations on/off. The launcher tells you when a new version is out and can update itself.
-- **Experimental chapters** (launcher settings): Chapters 3, 4 and 5 can be tried. You see each other and can
-  teleport, ping and chat, but doors, puzzles and items are not shared yet (chapter switch "Try world sync"
-  turns it on at your own risk), and the game may crash.
+- **Experimental chapters** (launcher settings): lets you try Chapter 4. You see each other, but doors, puzzles
+  and items are not shared yet, and the game may crash.
 - **Several games at once** (launcher settings): for Nucleus Co-op / split screen. With a game running, PLAY
   becomes PLAY ANOTHER and starts another window with its own name and colour in the same room.
   Command line for Nucleus handlers / scripts:
@@ -73,13 +111,20 @@ the real game hands with the same angle and grab state (holding on = closed hand
 boxes, toy blocks, chairs and other physics props (while moved and where they were left); the pull platforms
 in the factory; which parts of the factory are loaded.
 
-**Chapter 2 (beta):** full player figures with GrabPack and animations (crouching figures stay on the floor);
+**Chapter 2:** full player figures with GrabPack and animations (crouching figures stay on the floor);
 launched hands with cable; the green hand (if one player has it, everyone gets it); doors, floor hatches,
 levers, crane handles, vents, spider webs, wooden walls, cut-outs and carts; puzzle pieces (furnace doors,
 gears, molds, paint cartridges, garage levers); power, switches, keys, items and checkpoints; **everything the
 GrabPack can pull** (barrels, buckets, boxes, bins, ladders, toy blocks, toy boxes, chairs, the train handle...);
 **minigames**: Musical Memory - whoever wins, wins for everyone; Whack-a-Wuggy - played together, everyone's
 hits add up. Statues is an escape and stays per player.
+
+**Chapter 3:** player figures; doors, levers, power, power poles, hand scanners and puzzles; items, tapes, keys and
+GrabPack upgrades; batteries and everything you drag; draggable platforms, toy cars and pressure plates; Miss Delight
+and the CatNap chase and fight; story progress and checkpoints.
+
+**Chapter 5 (beta):** player figures; levers, valves, breakers, hand scanners, buttons, doors, power, keys, notes, tapes,
+collectibles and story progress. Carried puzzle objects and chases may not be shared yet.
 
 **2, 3 or more players** can share a room. Checkpoints only move forward: a player who is behind can't reset
 everyone else's "Load Game" position. Areas a friend is in are loaded for you when you press F6 (or always,
@@ -95,7 +140,15 @@ puzzle steps, inventory, item pickups, moving parts with sane values). Anything 
   - Different room: check that the code matches exactly. Copy and paste it instead of typing it.
   - Different chapter or server: everyone must pick the same chapter and the same server in the launcher.
 - **Server card shows "No connection":** the free relay has a daily limit. It resets at 01:00 Irish time.
-- **Uninstall:** chapter settings → *Uninstall*. The game goes back to normal.
+
+## Credits
+
+- **MushyMeow** started the mod, made the Chapter 5 co-op and hosts the server
+- **LuJo** rebuilt the mod and develops it
+- **[UE4SS](https://github.com/UE4SS-RE/RE-UE4SS)** by the UE4SS-RE team loads the mod into the game
+- Thanks to our testers and everyone on our Discord!
+
+Developed with the help of AI (Claude).
 
 ## For developers
 
