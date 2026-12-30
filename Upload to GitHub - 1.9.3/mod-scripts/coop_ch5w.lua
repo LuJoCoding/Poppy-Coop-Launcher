@@ -453,7 +453,7 @@ local function merge(sub, name, field, v, s, p, def)
     local k = name .. "," .. field
     local e = Ledger[sub] and Ledger[sub][k]
     if e then
-        if s < e.s or (s == e.s and p >= e.p) then return false end
+        if s < e.s or (s == e.s and (p > e.p or p == e.p and v <= e.v)) then return false end
         if def and def.once and def.once[field] and e.v == "1" and v ~= "1" then return false end
     end
     return put(sub, k, v, s, p) ~= nil
@@ -505,13 +505,15 @@ local function flush()
     for k = n + 1, #Outbox do rest[#rest + 1] = Outbox[k] end
     Outbox = rest
 end
+-- (12-30: while the line is down our id is -1, and "-1" is no valid entry for the others: what we did meanwhile never reached them)
+function W.me() return math.max(P.Net.myid or 0, 0) end
 -- our own change of an object: into the ledger and to everyone
 function W.put(key, field, v)
     local sub, name = key:match("^([^:]+):(.+)$")
     local o = Objs[key]
     v = tostring(v)
     if not sub or not value_ok(o and o.def, field, v) then log1("own " .. field, "value %s of %s is not allowed by its class line", v, field); return false end
-    local e = put(sub, name .. "," .. field, v, Seq + 1, P.Net.myid or 0)
+    local e = put(sub, name .. "," .. field, v, Seq + 1, W.me())
     if not e then log1("full", "ledger full (%d entries)", LEDGER_MAX); return false end
     e.mine = true                                          -- (modreview2 12-23: ours, whatever id we have later; not sent)
     if o and o.seen then o.seen[field] = v end
@@ -677,7 +679,7 @@ local function read_one(o)
                 local now = cur[f[1]] or (f[1]:sub(1, 2) == "t." and "0") or nil
                 if f[1] == "pose" then drop(o.sub, o.name .. ",pose")
                 elseif now and now ~= f[2].v and not (o.def.open_only and now ~= "1") then   -- (review #13: open-only keeps its "1")
-                    put(o.sub, o.name .. "," .. f[1], now, Seq + 1, P.Net.myid or 0) end
+                    put(o.sub, o.name .. "," .. f[1], now, Seq + 1, W.me()) end
             end
         else
             for _, f in ipairs(list) do queue(o.key, f[1], true) end
@@ -2218,7 +2220,7 @@ local function rules_tick()
             else r.miss_since = nil end
             local w = want_of(r)
             local e = v and v > 0 and v == w and W.entry(rule_map(r) .. ":RULE", r.id)    -- (done here too: ours, if who did it first is gone / we have another id now)
-            if v and v > 0 and (w == nil or v > w or (e and (e.mine and e.p ~= (P.Net.myid or 0) or not e.mine and friends_here() and not author_here(r)))) then W.put(rule_map(r) .. ":RULE", r.id, tostring(math.floor(v))) end
+            if v and v > 0 and (w == nil or v > w or (e and (e.mine and e.p ~= W.me() or not e.mine and friends_here() and not author_here(r)))) then W.put(rule_map(r) .. ":RULE", r.id, tostring(math.floor(v))) end
         end
         if (clock() - c0) * 1000 > RULE_MS then break end
     end

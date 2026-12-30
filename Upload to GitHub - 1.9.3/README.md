@@ -7,7 +7,7 @@ It's free to play, with no account needed. You just need the launcher.
 
 ## Download
 
-Download **`PoppyCoop_Launcher_1.9.2.zip`**
+Download **`PoppyCoop_Launcher_1.9.3.zip`**
 from this folder (or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
 
 Windows may show "Windows protected your PC" because the launcher isn't signed:
@@ -112,6 +112,11 @@ puzzle steps, inventory, item pickups, moving parts with sane values). Anything 
 - Rule of thumb: no engine errors in normal play. Each error leaks memory in UE4SS 3.0.1 and eventually crashes the game.
 
 ## Changelog
+
+### 1.9.3
+- **New online server** - rooms work again. The old server stopped letting anyone in, so the launcher now uses a new one by itself. Everyone in a room needs 1.9.3.
+- **Chapter 5: short internet dropouts** - what you do while your connection is gone now reaches your friends when it is back.
+- **Less memory** - the mod no longer uses more and more memory in long sessions.
 
 ### 1.9.2
 - **Around 150 sync bugs got fixed** - doors, levers, puzzles, minigames, tapes, batteries, checkpoints. The full list is in FIXED_SYNC_BUGS_1.9.2.md.

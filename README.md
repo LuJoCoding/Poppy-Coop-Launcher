@@ -168,6 +168,11 @@ Developed with the help of AI (Claude).
 
 ## Changelog
 
+### 1.9.3
+- **New online server** - rooms work again. The old server stopped letting anyone in, so the launcher now uses a new one by itself. Everyone in a room needs 1.9.3.
+- **Chapter 5: short internet dropouts** - what you do while your connection is gone now reaches your friends when it is back.
+- **Less memory** - the mod no longer uses more and more memory in long sessions.
+
 ### 1.9.2
 - **Around 150 sync bugs got fixed** - doors, levers, puzzles, minigames, tapes, batteries, checkpoints. The full list is in FIXED_SYNC_BUGS_1.9.2.md.
 - **Chapter 2 is the big one** - Musical Memory, Whack-a-Wuggy, Barry's cart, PJ, the Molding Room, Mommy's chase and the train are now one game for all of you.
