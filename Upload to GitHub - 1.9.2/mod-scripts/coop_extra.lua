@@ -12,8 +12,10 @@
 --          so the person pushing the box, or the person Huggy is chasing, is in charge.
 --          Actors are named by their level path (identical on every PC) and get a short number
 --          per sender ("mvid <n> <path>" sent once, reliably).
+_G.POUT = _G.POUT or (function() local t = {} return function() for k in pairs(t) do t[k] = nil end return t end end)()   -- out table for engine calls: UE4SS keeps every table it is given (2.9 KB each, for ever) - always the same one
 local P = _G.PoppyCoop
 if not P then return end
+P.NewGameReset = P.NewGameReset or {}     -- (1.9.7: made in coop_world, which CH3+ does not load; used below at load time)
 local Coop, Net, Game, log, valid, try, Handlers = P.Coop, P.Net, P.Game, P.log, P.valid, P.try, P.Handlers
 local UEHelpers = require("UEHelpers")
 local now = P.game_time
@@ -282,7 +284,8 @@ function UI.drop()
     UI.rows, UI.world, UI.dirty = {}, nil, true
     UI.radar = nil
     if UI.mapcam_drop then UI.mapcam_drop() end
-    if UI.chat then UI.chat.open = false end
+    if UI.chat and UI.chat.open then UI.fix_mode = true end       -- (the viewport is still on "UI only": UI.chat_give)
+    if UI.chat then UI.chat.open, UI.chat.held = false, nil end
 end
 table.insert(Handlers.unload, function() UI.drop() end)
 
@@ -297,7 +300,7 @@ function UI.ensure()
     if not valid(Game.pc) then return false end
     if UI.next_try and now() < UI.next_try then return false end
     UI.next_try = now() + 2
-    if UI.chat.open then UI.chat.open = false end
+    if UI.chat.open or UI.chat.back_at then UI.chat.open, UI.chat.back_at = false, nil; UI.fix_mode = true; pcall(UI.chat_hold, false) end
     local ok, err = pcall(UI.build)
     if ok and err then
         if UI.state == "new" then log("chat/message UI ready") end
@@ -379,30 +382,95 @@ function UI.input_mode(ui)
         if paused then return end
         if ue5 then pcall(function() wbl:SetInputMode_GameOnly(pc, false) end)
         else pcall(function() wbl:SetInputMode_GameOnly(pc) end) end
+        return true
     end
 end
 function UI.chat_text()
     local s = try(function() return UI.input:GetText():ToString() end)
     return type(s) == "string" and s or ""
 end
-function UI.chat_set_open(on)
+-- 38 (core 12-18): opening the chat let you fall ("I clicked Y while hanging and fell"): the text box takes the keyboard focus,
+-- and the game then releases every held key and mouse button (the grab). While the chat is open our pawn takes no input, so
+-- those releases never reach it: hanging / holding / the hand out stay as they are.
+-- dead, movement switched off by the game, or the camera is not on our pawn (cutscene)
+function UI.in_scene(pc, pw)
+    if Game.dead or try(function() return pc:IsMoveInputIgnored() end) == true then return true end
+    local vt = try(function() return pc:GetViewTarget():GetAddress() end)
+    return vt ~= nil and vt ~= try(function() return pw:GetAddress() end)
+end
+function UI.chat_hold(on)
+    local c, pc, pw = UI.chat, Game.pc, Game.pawn
+    -- (the pawn's own controller: APawn::DisableInput/EnableInput only switch the pawn's input with it - another controller
+    -- would push the pawn's input a second time on EnableInput)
+    local own = valid(pw) and try(function() local x = pw:GetController(); return x:IsValid() and x or nil end)
+    if on then
+        pc = own
+        if not (valid(pc) and valid(pw)) then return end
+        -- (review 12-19: in a scene / dead / without move input the game has the input itself: not ours to take or to give back)
+        if UI.in_scene(pc, pw) then return end
+        c.held = try(function() return pw:GetAddress() end)
+        pcall(function() pw:DisableInput(pc) end)
+    else
+        local held = c.held
+        c.held = nil
+        if held and own and try(function() return pw:GetAddress() end) == held then
+            if UI.in_scene(own, pw) then c.give = held       -- (a scene started meanwhile: UI.chat_give)
+            else pcall(function() pw:EnableInput(own) end) end
+        end
+    end
+end
+-- what could not be given back when the chat closed (review 12-19): our pawn's input after a scene; the input mode (UI only -> game)
+-- when the chat's widget died with the level / during a death, or the game was paused
+function UI.chat_give()
+    local c = UI.chat
+    if not (c.give or UI.fix_mode) or c.open then return end
+    local t = now()
+    if t - (c.give_at or -100) < 0.25 then return end
+    c.give_at = t
+    local pc, pw = Game.pc, Game.pawn
+    if not (valid(pc) and valid(pw)) then return end
+    if UI.fix_mode and UI.input_mode(false) then UI.fix_mode = false end
+    if c.give then
+        local ad = try(function() return pw:GetAddress() end)
+        if ad ~= c.give then c.give = nil                          -- (a new pawn has its input)
+        else
+            local own = try(function() local x = pw:GetController(); return x:IsValid() and x or nil end)
+            if own and not UI.in_scene(own, pw) then c.give = nil; pcall(function() pw:EnableInput(own) end) end
+        end
+    end
+end
+-- (core 12-20, "ESC out of the chat opens the pause menu" in Chapter 2: UE4SS sees the key before the game window does. The chat gave the
+-- keyboard back at once and the same key press then reached the game. After ESC the game gets its input back 0.35 s later)
+function UI.chat_back()
+    local c = UI.chat
+    c.back_at = nil
+    UI.fix_mode = not UI.input_mode(false)
+    pcall(UI.chat_hold, false)
+end
+function UI.chat_set_open(on, slow)
     local c = UI.chat
     if on == c.open then return end
     if on and not UI.ensure() then return end
+    if on and c.back_at then UI.chat_back() end
     c.open = on
     UI.vis(UI.chatpanel, on)
     pcall(function() UI.input:SetText(FText("")) end)
     c.opened_at = now()
-    UI.input_mode(on)
+    if slow then c.back_at = now() + 0.35; return end
+    if on then pcall(UI.chat_hold, true) end
+    local okm = UI.input_mode(on)
+    UI.fix_mode = not on and not okm
+    if not on then pcall(UI.chat_hold, false) end
 end
 -- send what was picked/typed (P.chat_send is set by main.lua: sends the event and shows "you: ...")
 function UI.chat_tick()
     local c = UI.chat
     if not c.open then return end
-    if not (UI.widget and valid(UI.widget)) then c.open = false; return end
+    if not (UI.widget and valid(UI.widget)) then c.open = false; UI.fix_mode = true; pcall(UI.chat_hold, false); return end
     local s = UI.chat_text()
-    -- the key that opened the menu may land in the box as a letter
-    if now() - c.opened_at < 0.25 and #s <= 1 and not s:match("%d") then
+    -- the key that opened the menu may land in the box as a letter (grab 12-21, "u miss the first letter": any first letter typed in
+    -- the first 0.25 s was wiped - now only the chat key's own letter, and only in the first 0.12 s: "yo" typed fast keeps its "y")
+    if now() - c.opened_at < 0.25 and (s == "" or (now() - c.opened_at < 0.12 and s:lower() == tostring((P.KB or {}).chat or "Y"):lower())) then
         if s ~= "" then pcall(function() UI.input:SetText(FText("")) end) end
         return
     end
@@ -418,7 +486,7 @@ function UI.chat_tick()
         UI.chat_set_open(false)
         if s ~= "" and P.chat_send then pcall(P.chat_send, nil, s:sub(1, 120)) end
     elseif c.esc then
-        UI.chat_set_open(false)
+        UI.chat_set_open(false, P.CHAPTER == 2)
     end
     c.enter, c.esc = false, false
 end
@@ -453,7 +521,7 @@ local function popups_tick_fallback()
     for i = #Popup.list, 1, -1 do if t - Popup.list[i].t > POPUP_TIME then table.remove(Popup.list, i); Popup.dirty = true end end
     local pcm = Game.pc and try(function() return Game.pc.PlayerCameraManager end)
     local loc = valid(pcm) and try(function() return pcm:GetCameraLocation() end)
-    local rot = loc and try(function() return pcm:GetCameraRotation() end)
+    local rot = loc and try(function() return ROTIN(pcm:GetCameraRotation()) end)
     for i = 1, POPUP_MAX do
         local e = Popup.list[i]
         local a = (e or Popup.actors[i]) and popup_actor(i)
@@ -471,7 +539,7 @@ local function popups_tick_fallback()
                     local ux, uy, uz = -sp * cy, -sp * sy, cp                -- up
                     local d, up = 30, 9.5 - (i - 1) * 1.6
                     a:K2_SetActorLocationAndRotation({ X = loc.X + fx * d + ux * up, Y = loc.Y + fy * d + uy * up, Z = loc.Z + fz * d + uz * up },
-                        { Pitch = -rot.Pitch, Yaw = rot.Yaw + 180, Roll = 0 }, false, {}, true)
+                        ROT(-rot.Pitch, rot.Yaw + 180, 0), false, POUT(), true)
                 end
             end)
         end
@@ -557,6 +625,8 @@ function MapCam.auto_gain(comp)
     MapCam.tint = math.max(A.MIN, math.min(A.MAX, g * (A.TARGET / math.max(sum / n, 4)) ^ 0.6))
 end
 -- Chapter 2: raw base colour picture -> opaque shown picture (cleared black, raw added on top, brightened)
+MapCam.OUT = { {}, {}, {}, {}, {} }
+function MapCam.OUT.fresh(i) local t = MapCam.OUT[i]; for k in pairs(t) do t[k] = nil end return t end
 function MapCam.composite()
     local krl = MapCam.krl or StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary")
     MapCam.krl = krl
@@ -565,7 +635,9 @@ function MapCam.composite()
     krl:ClearRenderTarget2D(w, rt, { R = 0, G = 0, B = 0, A = 1 })
     -- three DIFFERENT out tables (1.7.9): one table passed twice made UE4SS fail now and then with
     -- "Ref was not table" (not catchable) - found in Chapter 3, same call here. The canvas lands in the 1st.
-    local cv, cv2, cv3 = {}, {}, {}
+    -- 2.0: UE4SS keeps every out table it was ever given (~7 MB a minute with the map on): the same ones each time, emptied first
+    local O = MapCam.OUT
+    local cv, cv2, cv3 = O.fresh(1), O.fresh(2), O.fresh(3)
     krl:BeginDrawCanvasToRenderTarget(w, rt, cv, cv2, cv3)
     if not cv.Canvas and cv3.Canvas then cv = cv3 end
     local T, N = MapCam.tint or 3, UI.MAP_RT_CH2
@@ -625,7 +697,7 @@ function MapCam.hide_scan(comp)
                 -- lamp blueprints by name ("LongLight" ceiling tubes are 4 m long), anything else only when small
                 local cls = (o:GetClass():GetFName():ToString() or ""):lower()
                 local lampish = cls:find("light", 1, true) or cls:find("lamp", 1, true)
-                local org, ext = {}, {}
+                local org, ext = MapCam.OUT.fresh(5), POUT()            -- (UE4SS keeps every out table: no new ones)
                 o:GetActorBounds(false, org, ext, false)
                 local small = (ext.X or 1e9) < 300 and (ext.Y or 1e9) < 300 and (ext.Z or 1e9) < 300
                 if lampish or small then hidden[k] = true; hide(o) end
@@ -781,7 +853,7 @@ function MapCam.ceiling(pawn, me, top_z)
     MapCam.ksl = MapCam.ksl or StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
     local ksl = MapCam.ksl
     if not valid(ksl) or not valid(pawn) then return nil end
-    local hit = {}
+    local hit = MapCam.OUT.fresh(4)
     local ok = try(function() return ksl:LineTraceSingle(pawn, { X = me.X, Y = me.Y, Z = me.Z + 20 }, { X = me.X, Y = me.Y, Z = top_z },
         0, false, { pawn }, 0, hit, true, { R = 1, G = 0, B = 0, A = 1 }, { R = 0, G = 1, B = 0, A = 1 }, 0) end)
     if ok == true and hit.ImpactPoint then return hit.ImpactPoint.Z end
@@ -840,14 +912,18 @@ function MapCam.shoot(me, yawdeg, width)
             else
                 comp.OrthoWidth = width
             end
-            cap:K2_SetActorLocationAndRotation({ X = me.X, Y = me.Y, Z = z }, { Pitch = -90, Yaw = yawdeg, Roll = 0 }, false, {}, true)
+            cap:K2_SetActorLocationAndRotation({ X = me.X, Y = me.Y, Z = z }, ROT(-90, yawdeg, 0), false, MapCam.OUT.fresh(5), true)
             -- 1.7.10: the scan (~40 ms) ran every 60 s - a hitch a minute. Now: camera start, after areas streamed in
             -- (the quiet time ends; new fog boxes / lamps) and every 5 minutes. The brightness is measured then too.
             local quiet = P.quiet and P.quiet() or false
-            if MapCam.was_quiet and not quiet then MapCam.hide_at, MapCam.ae_want = nil, true end
+            -- 1.9.6: at most every 30 s after areas changed - Chapter 1's chase corridors stream an area every few
+            -- seconds, and each end of a quiet time cost the scan (30-40 ms) plus a brightness read (GPU wait)
+            if MapCam.was_quiet and not quiet then
+                MapCam.hide_at = math.min(MapCam.hide_at or 0, (MapCam.scan_t or -100) + 30)
+            end
             MapCam.was_quiet = quiet
             if (not MapCam.hide_at or now() > MapCam.hide_at) and not quiet then
-                MapCam.hide_at = now() + 300
+                MapCam.hide_at, MapCam.scan_t, MapCam.ae_want = now() + 300, now(), true
                 pcall(MapCam.hide_scan, comp)
             end
             if MapCam.rts and #MapCam.rts > 1 then
@@ -1139,7 +1215,7 @@ function UI.radar_tick(t)
     Radar.at = t
     local C = UI.RADAR
     local me = try(function() return Game.pawn:K2_GetActorLocation() end)
-    local rot = try(function() return Game.pc:GetControlRotation() end)
+    local rot = try(function() return ROTIN(Game.pc:GetControlRotation()) end)
     if not (me and rot) then return end
     -- 1.7.8: north-up map (yaw 0 for the picture and the dots); only your triangle turns
     -- (screen right = world +Y, so the world yaw is the clockwise screen angle)
@@ -1182,6 +1258,8 @@ P.bigmap_toggle = function() Radar.bigreq = true end
 popups_tick = function()
     if UI.state == "off" then return popups_tick_fallback() end
     local t = now()
+    if UI.chat.back_at and t >= UI.chat.back_at then UI.chat_back() end
+    if UI.chat.give or UI.fix_mode then pcall(UI.chat_give) end
     if UI.chat.want then
         UI.chat.want = false
         UI.chat_set_open(not UI.chat.open)
@@ -1272,6 +1350,7 @@ end
 -- check every 0.3 s in the crosshair tick (Chapter 1's menu pauses another way).
 local function pause_changed(on)
     if on and (Radar.big or Radar.bigshown) then
+        Radar.esc_closed = os.clock()               -- (core 12-22: see Radar.esc)
         Radar.big, Radar.bigreq = false, false
         local r = UI.radar
         if r and r.big then pcall(view_show, r.big, false) end
@@ -1289,7 +1368,18 @@ do
     local flags = valid(fo) and try(function() return fo:GetFunctionFlags() end)
     if flags and flags ~= 0 then
         local ok, err = pcall(RegisterHook, fn, function(self, world, paused)
-            pause_changed(try(function() return paused:get() end) == true)
+            if P.CHAPTER ~= 2 then pause_changed(try(function() return paused:get() end) == true) end
+        end, function()
+            -- (story 12-22, LIVE) Chapter 2: the parameter is read wrong when Blueprint calls this native function (UE4SS 3.0.1): P.paused_sent
+            -- stayed true after the first pause, so friends got "no connection" instead of "is in the pause menu". The second callback runs
+            -- after the function: IsGamePaused is the new state (probe: pause pre false / post true, resume pre true / post false)
+            -- (main 12-22) only the world of our current pawn, never while loading: UEHelpers.GetWorld() goes through a CACHED PlayerController,
+            -- right after a level reload that can still be the old one. Precaution only - NOT the cause of the UE4SS+686479 crashes after a
+            -- respawn: those came again with this change, and the same stack is in reports of 12-20 / 12-21.
+            if P.CHAPTER ~= 2 or Game.loading or not valid(Game.pawn) then return end
+            local pw = Game.pawn
+            local gs, w = StaticFindObject("/Script/Engine.Default__GameplayStatics"), try(function() return pw:GetWorld() end)
+            if valid(gs) and valid(w) then pause_changed(try(function() return gs:IsGamePaused(w) end) == true) end
         end)
         if not ok then log("pause hook: %s", tostring(err)) end
     end
@@ -1330,6 +1420,43 @@ do
         end, "pause check" })
     end
 end
+-- (core 12-22, C2) Chapter 2: ESC with the big map open closed the map AND opened the game menu (noku 17:48:39). The pause key runs
+-- PlayerBP InpActEvt_Pause (LIVE: builds Pause_UI_C and pauses; a hook runs after it). When the big map was open, the menu is closed
+-- again at once through its own Resume button (LIVE 12-22: unpaused, menu gone, no cursor) - ESC then only closes the map.
+Radar.esc = { hooked = false }
+function Radar.esc.fired()
+    local E = Radar.esc
+    if not (Radar.big or Radar.bigshown or (Radar.esc_closed and os.clock() - Radar.esc_closed < 0.5)) then return end
+    Radar.esc_closed = nil
+    pause_changed(true)                             -- (closes the map, if the pause hook has not yet)
+    local shut = false
+    for _, w in ipairs(try(FindAllOf, "Pause_UI_C") or {}) do
+        if valid(w) and try(function() return w:IsInViewport() end) == true then
+            if not E.fn then pcall(function() w:GetClass():ForEachFunction(function(f)
+                local n = f:GetFName():ToString()
+                if not E.fn and n:find("ResumeGameButton", 1, true) then E.fn = n end
+            end) end) end
+            if E.fn then shut = pcall(function() w[P.nm(E.fn)](w) end) or shut end
+        end
+    end
+    if shut then pause_changed(false) end
+    log("big map closed with ESC: game menu %s", shut and "closed again" or "not found")
+end
+table.insert(Handlers.tick, function(_, have)
+    local E = Radar.esc
+    if P.CHAPTER ~= 2 or E.hooked or not have or not valid(Game.pawn) or Game.loading then return end
+    E.hooked = true                                 -- (once per session: UE4SS keeps a hook by function path)
+    local cls, names = Game.pawn:GetClass(), {}
+    local path = fullpath(cls)
+    pcall(function() cls:ForEachFunction(function(f)          -- (the node number differs between game versions)
+        local n = f:GetFName():ToString()
+        if n:find("^InpActEvt_Pause_") then names[#names + 1] = n end
+    end) end)
+    for _, n in ipairs(names) do
+        local ok, err = pcall(RegisterHook, path .. ":" .. n, function() pcall(Radar.esc.fired) end)
+        log("pause key %s: %s", n, ok and "hooked (big map + ESC)" or ("not hooked: " .. tostring(err)))
+    end
+end)
 Handlers.event.cutscene = function(from)
     -- 1.7.7: not while a sequence plays here too (it then read like a subtitle over our own cutscene)
     if now() - (P.LocalSeqAt or -100) < 30 then return end
@@ -1350,8 +1477,13 @@ wrap("act", function(from, rest)
         if ACTIVITY() then popup("reached a checkpoint", "cp", pname(from)) end
     end
 end)
-table.insert(Handlers.join, function(id, name) popup("joined the game", "join", name or pname(id)) end)
-table.insert(Handlers.leave, function(id) popup("left the game", "leave", pname(id)) end)
+table.insert(Handlers.join, function(id, name) 
+    if not P.Resync and not Net.old_friend then popup("joined the game", "join", name or pname(id)) end
+end)
+table.insert(Handlers.leave, function(id)
+    local nm = pname(id)
+    if not Net.quiet_leave then popup("left the game", "leave", nm) end
+end)
 
 ------------------------------------------------------------------ motion sync
 local Motion = {
@@ -1388,10 +1520,17 @@ local PHYS_CLASSES_CH1 = { "bb_arch_small3_Blueprint_C", "bb_cube7_Blueprint_C",
 -- where props came to rest after someone moved them: re-applied after reloads and sent to late joiners
 Motion.final = Motion.final or {}
 local prop_alive              -- defined below (safe validity check by path)
+-- 1.9.7: an actor of an area that is loaded but not shown yet reads as EXACTLY 0 0 0 (live 2026-12-17, the whole Bron area).
+-- The jump 0 -> real place when the area appears can count as "this player moved it" and send the area's START positions as final
+-- ones. (Possible cause of "Bron not on the platform", not proven; 0 0 0 is also the middle of the Game Station floor.) Such a
+-- reading is no position: nothing is sent, written or compared until the area is shown; then the team's last position counts.
+function Motion.nowhere(x, y, z) return P.CHAPTER == 2 and math.abs(x) < 0.5 and math.abs(y) < 0.5 and math.abs(z) < 0.5 end
 local function apply_final(t, v)
     P.late(function()
         if not prop_alive(t) then return end
-        t.a:K2_SetActorLocationAndRotation({ X = v[1], Y = v[2], Z = v[3] }, { Pitch = v[4], Yaw = v[5], Roll = v[6] }, false, {}, true)
+        local l0 = P.CHAPTER == 2 and t.a:K2_GetActorLocation()
+        if l0 and Motion.nowhere(l0.X, l0.Y, l0.Z) then t.unseen, t.cur = true, nil; return end
+        t.a:K2_SetActorLocationAndRotation({ X = v[1], Y = v[2], Z = v[3] }, ROT(v[4], v[5], v[6]), false, POUT(), true)
         t.cur = { X = v[1], Y = v[2], Z = v[3], P = v[4], Yw = v[5], R = v[6] }
     end, "prop final")
 end
@@ -1430,12 +1569,75 @@ local function track_prop(a, path, kind)
     return t
 end
 -- a prop another player moves that this game hasn't scanned (yet): look it up by its path
+-- Runtime-spawned actors (name ends in _2147xxxxxx: Chapter 1's toy parts on the conveyors before the Huggy chase)
+-- have different names in every game, so a friend can never match them - and they move all the time (conveyors),
+-- so they were "driven" by both games at once: M tokens 20x a second, a failing path lookup per token and frame
+-- on the other side (or a different toy grabbed by the same counter name) and physics switched off and on.
+Motion.spawned = function(path) return path:match("_2%d%d%d%d%d%d%d%d%d$") ~= nil and not path:find("UAID_", 1, true) end
+Motion.miss = {}            -- path -> time of a failed lookup (a missing prop is looked up again after 3 s)
 local function resolve_prop(path)
-    if not path or not path:find(":PersistentLevel.", 1, true) then return nil end
+    if not path or not path:find(":PersistentLevel.", 1, true) or Motion.spawned(path) then return nil end
+    local m = Motion.miss[path]
+    if m and now() - m < 3 then return nil end
     local a = StaticFindObject(path)
-    if not (a and a:IsValid()) then return nil end
+    if not (a and a:IsValid()) then Motion.miss[path] = now(); return nil end
+    Motion.miss[path] = nil
     return track_prop(a, path, "phys")
 end
+-- 1.9.7 (beta 12-18, "box not synced" x4, "chair not synced"): Chapter 2 props that start OUT of physics and are only switched
+-- to it by the game later - the box on the pipes over Poppy's power breaker (SM_PaperBox_02_02_16, level event PushRubble), the
+-- folding chair at the Hallway1 door (BP_folded_folding_chair_C, its own On Pulling), ... - were checked once ("not simulating")
+-- and never tracked: each game let its own copy fall / slide (live 12-18: A 1359 -29024, B 1212 -28835). Movable props that do
+-- not simulate yet are kept by PATH and re-checked a few per frame; once one simulates (or the team has a resting place for it)
+-- it is tracked like any other prop: the game that moves it drives the friends' copies, the resting place is shared.
+Motion.movable, Motion.mlist, Motion.mi = {}, nil, 0
+Motion.again = { q = {}, done = {}, at = nil }
+function Motion.again_step()
+    local G = Motion.again
+    if not G.at or now() < G.at then return end
+    for _, ad in ipairs(G.q) do if Motion.smchk then Motion.smchk[ad] = nil end; G.done[ad] = true end
+    G.q, G.at = {}, nil
+    P.Census.want = true                              -- (at most one census per 5 s: CENSUS_MIN_GAP)
+end
+function Motion.movable_add(a)
+    local path = fullpath(a)
+    if path and path:find(":PersistentLevel.", 1, true) and not Motion.spawned(path) and not Motion.tracked[path] and not Motion.movable[path] then
+        Motion.movable[path], Motion.mlist = true, nil
+    end
+end
+function Motion.movable_step()
+    local M = Motion.movable
+    if not Motion.mlist then Motion.mlist, Motion.mi = {}, 0; for p in pairs(M) do Motion.mlist[#Motion.mlist + 1] = p end end
+    local list = Motion.mlist
+    local n = #list
+    -- (review 12-19: was 8 plain lookups a frame, and a miss costs 4-15 ms: ~100 ms a frame once the Intro was streamed out. Now one
+    -- prop a frame, only props of a loaded area: after a miss the whole area is skipped until the next area change / 30 s)
+    Motion.mgone = Motion.mgone or {}
+    for _ = 1, math.min(1, n) do
+        Motion.mi = Motion.mi % n + 1
+        local path = list[Motion.mi]
+        local lv = path:match("^(.-):") or path
+        local gone = Motion.mgone[lv]
+        if gone and gone.gen == (P.LevelGen or 0) and now() - gone.t < 30 then                  -- (area not loaded: next frame the next prop)
+        elseif M[path] then
+            local a = P.find_path(path)
+            if not a and not Motion.tracked[path] then
+                local w = P.find_path(lv)                              -- (the area is there and only this prop is gone: forget it, a census adds it again)
+                if w then M[path], Motion.mlist = nil, nil; break end
+                Motion.mgone[lv] = { gen = P.LevelGen or 0, t = now() }
+            end
+            if Motion.tracked[path] then M[path], Motion.mlist = nil, nil; break                -- (a reload adds it again)
+            elseif not (a and a:IsValid()) then                       -- (not there right now: unloaded / still loading - kept)
+            elseif simulating(try(function() return a:K2_GetRootComponent() end)) or Motion.final[path] then
+                M[path], Motion.mlist = nil, nil
+                track_prop(a, path, "phys")
+                log("prop %s is moving now: synced", path:match("([^.]+)$") or path)
+                break
+            end
+        end
+    end
+end
+table.insert(Handlers.unload, function() Motion.movable, Motion.mlist, Motion.again = {}, nil, { q = {}, done = {}, at = nil } end)
 local function motion_scan_step()
     if P.CHAPTER ~= 2 or not ENABLE_PHYSICS then return end
     -- the census's plain StaticMeshActors, checked in the frame the census finished (an actor list must not
@@ -1447,17 +1649,23 @@ local function motion_scan_step()
     -- every 5 minutes everything is checked again (a prop can start simulating later)
     if not Motion.smchk or now() - (Motion.smchk_at or -1000) > 300 then Motion.smchk, Motion.smchk_at = {}, now() end
     local chk, now_chk, n = Motion.smchk, {}, 0
+    -- 1.9.7: an actor checked in the pass right after its area loaded can read "no physics, not movable" although it is
+    -- (live 12-18 cp0: 16 props tracked, 68 after a second pass; the box over Poppy's breaker missed) - every "no" is checked
+    -- once more 15 s later (Motion.again), then it stays a "no" until the 5-minute re-check
+    local again = Motion.again
     for _, a in ipairs((C.by or {}).StaticMeshActor or {}) do
         pcall(function()
             local ad = a:GetAddress()
             local r = chk[ad]
             if r == nil then
                 n = n + 1
-                r = a:K2_GetRootComponent().BodyInstance.bSimulatePhysics == true
+                local root = a:K2_GetRootComponent()
+                r = root.BodyInstance.bSimulatePhysics == true
                 if r then
                     local path = fullpath(a)
                     if path and path:find(":PersistentLevel.", 1, true) then track_prop(a, path, "phys") end
-                end
+                elseif root.Mobility == 2 then Motion.movable_add(a)        -- (1.9.7: may start simulating later)
+                elseif not again.done[ad] then again.q[#again.q + 1] = ad; again.at = again.at or now() + 15 end
             end
             now_chk[ad] = r
         end)
@@ -1473,6 +1681,7 @@ local function scan_motion()
     local function add(a, kind)
         local path = valid(a) and fullpath(a)
         if not path or seen[path] then return end
+        if kind == "phys" and Motion.spawned(path) then return end      -- (see resolve_prop)
         seen[path] = true
         track_prop(a, path, kind)
     end
@@ -1481,7 +1690,8 @@ local function scan_motion()
         local by = census()
         for _, cls in ipairs(P.CHAPTER == 1 and PHYS_CLASSES_CH1 or PHYS_CLASSES_CH2) do
             for _, a in ipairs(by[cls] or {}) do
-                if valid(a) and (simulating(try(function() return a:K2_GetRootComponent() end)) or held(a)) then add(a, "phys") end
+                if valid(a) and (simulating(try(function() return a:K2_GetRootComponent() end)) or held(a)) then add(a, "phys")
+                elseif P.CHAPTER == 2 and valid(a) then Motion.movable_add(a) end
             end
         end
         -- props the GrabPack can grab/pull and that are simulated by physics (Chapter 1's grab component;
@@ -1574,6 +1784,8 @@ Coop.on("mvfin", function(from, rest)
     if not path or not path:find(":PersistentLevel.", 1, true) then return end
     local v = { tonumber(a), tonumber(b), tonumber(c), tonumber(d), tonumber(e), tonumber(f) }
     for i = 1, 6 do if not v[i] or v[i] ~= v[i] or math.abs(v[i]) > 2000000 then return end end
+    if Motion.nowhere(v[1], v[2], v[3]) then return end
+    v.t = now()
     Motion.final[path] = v
     local t = Motion.tracked[path] or resolve_prop(path)
     Motion.fin_rx = (Motion.fin_rx or 0) + 1
@@ -1581,7 +1793,7 @@ Coop.on("mvfin", function(from, rest)
 end)
 table.insert(Handlers.join, function(id)       -- late joiners: where everything was left
     for path, v in pairs(Motion.final) do
-        Coop.send_to(id, "mvfin", ("%.1f %.1f %.1f %.1f %.1f %.1f %s"):format(v[1], v[2], v[3], v[4], v[5], v[6], path))
+        if Coop.news(v.t) then Coop.send_to(id, "mvfin", ("%.1f %.1f %.1f %.1f %.1f %.1f %s"):format(v[1], v[2], v[3], v[4], v[5], v[6], path)) end      -- (modreview 12-23: see Coop.news)
     end
 end)
 
@@ -1600,6 +1812,10 @@ local function motion_tick(dt)
     end
     local ok0, err0 = pcall(motion_scan_step)
     if not ok0 then mfail("scan step", err0) end
+    if P.CHAPTER == 2 and ENABLE_PHYSICS then
+        local okm, errm = pcall(Motion.movable_step); if not okm then mfail("movable", errm) end
+        pcall(Motion.again_step)
+    end
     local t_now = now()
     local me = my_player_loc()
     -- 1) read every tracked actor; decide whether this game is driving it
@@ -1614,11 +1830,18 @@ local function motion_tick(dt)
                 -- 1.7.7: a resting prop close by is read ~30x a second, not every frame
                 or (t_now - (t.read_at or 0) < 0.033 and not (t.moved_at and t_now - t.moved_at < 2))
         end
+        if t.unseen and t_now - (t.read_at or 0) < 0.25 then far = true end
         local ok, err = (far and true) or pcall(function()
             t.read_at = t_now
             if not prop_alive(t) then Motion.tracked[path] = nil; return end
-            local l, r = t.a:K2_GetActorLocation(), t.a:K2_GetActorRotation()
+            local l, r = t.a:K2_GetActorLocation(), ROTIN(t.a:K2_GetActorRotation())
+            if Motion.nowhere(l.X, l.Y, l.Z) then t.unseen, t.cur, t.moved_at, t.driving = true, nil, nil, false; return end
             local c = { X = l.X, Y = l.Y, Z = l.Z, P = r.Pitch, Yw = r.Yaw, R = r.Roll }
+            if t.unseen then                           -- its area is shown now: the team's last position, else this start
+                t.unseen, t.cur, t.quiet_until = nil, c, t_now + 2.0
+                if Motion.final[path] then apply_final(t, Motion.final[path]) end
+                return
+            end
             local remote = t.remote and t_now - t.remote.t < 0.7
             if not remote then
                 if t.remote_on and not t.releasing then
@@ -1641,7 +1864,7 @@ local function motion_tick(dt)
                 local was = t.driving
                 t.driving = t.moved_at ~= nil and t_now - t.moved_at < 1.0
                 if was and not t.driving and t.kind == "phys" then        -- came to rest: remember + tell everyone
-                    local v = { c.X, c.Y, c.Z, c.P, c.Yw, c.R }
+                    local v = { c.X, c.Y, c.Z, c.P, c.Yw, c.R, t = t_now }
                     Motion.final[path] = v
                     Coop.send_event("mvfin", ("%.1f %.1f %.1f %.1f %.1f %.1f %s"):format(v[1], v[2], v[3], v[4], v[5], v[6], path))
                 end
@@ -1736,8 +1959,8 @@ motion_apply = function()
                 if far then k = 1 end
                 local nx = { X = c.X + (rm.X - c.X) * k, Y = c.Y + (rm.Y - c.Y) * k, Z = c.Z + (rm.Z - c.Z) * k }
                 local np, nyw, nro = Q.to(Q.slerp(Q.from(c.P, c.Yw, c.R), Q.from(rm.P, rm.Yw, rm.R), k))
-                local nr = { Pitch = np, Yaw = nyw, Roll = nro }
-                t.a:K2_SetActorLocationAndRotation(nx, nr, false, {}, true)
+                local nr = ROT(np, nyw, nro)
+                t.a:K2_SetActorLocationAndRotation(nx, nr, false, POUT(), true)
                 t.cur = { X = nx.X, Y = nx.Y, Z = nx.Z, P = nr.Pitch, Yw = nr.Yaw, R = nr.Roll }
             end)
             if not ok then mfail("apply", err) end
@@ -1833,28 +2056,51 @@ local POSE_CLASSES = {
     DoorBP_C = { "Right Door Pivot", "Left Door Pivot" },
     -- Chapter 1 doors swing around these pivots
     DoubleDoors_C = { "LeftDoorSwingPoint", "RightDoorSwingPoint" }, SingleDoors_BP_C = { "LeftDoorSwingPoint" },
+    -- 1.9.6: the Poppy doors after the vent chase open with E through their own timeline only ("On Interact" has a
+    -- list parameter: can't be replayed in Chapter 1) and were never shared - the friend found them shut. Streamed
+    -- like the other doors: Poppy's room double door turns its two leaf pivots, the Catwalk Room PoppyDoor turns
+    -- the whole actor (its root) - verified live 2026-12-16
+    PoppyDoor_C = "actor", PoppyDoubleDoor_C = { "LeftDoorRotation", "RightDoorRotation" },
     factorygrate_BP_C = true,
     -- Chapter 1: bridges in the factory pulled into place with the GrabPack
     TwoWayBridge_BP_C = true, MachineBridgeOneWay_BP_C = true,
     -- 1.7.7: levers (BP_PullLever_C, GarageLever_C) left out - their blueprint turns them from its own state every
     -- tick, so a synced pose fought it and the lever flipped back and forth; they are synced by function instead
-    BP_FloorDoor_C = true, BP_Hub_CraneHandle_C = true,
+    BP_Hub_CraneHandle_C = true,                 -- (not BP_FloorDoor_C: state, coop_world P.Mech - games 12-18 bug 17)
     BP_CraneHandle_C = true, catwalk_pivot_C = true, BP_SlidingGate_C = true, PullOffVent_Office_C = true,
     PullOffVent_C = true, BP_PullOffSpiderWeb_C = true, Huggy_Grabpack_cutout_BP_C = true,
     Mommy_Text_Cutout_BP_C = true, Kissy_Train_Cutout_ButtonBP_C = true, Mommy_Train_CutoutBP_C = true,
     BP_MoveableCart_C = "actor", BP_MoveableCrane_C = "actor", ["BP_Crane-ableDino_C"] = "actor",
-    BP_BreakableWoodenWall_C = true, BP_SpiderWall_Large_C = true, BP_SpiderWall_Single_C = true,
-    vent_door_BP_C = true, CloseDoorVentDoor_C = true, giftshopdoor_BP_C = true, TwoStateMoveable_C = true,
+    -- (games 12-18, bug 19: not BP_BreakableWoodenWall_C - Barry's planks fall by physics in every game (SmashBoards is shared /
+    -- replayed); a friend's stream of them switched our physics off and they hung in the air where they broke)
+    BP_SpiderWall_Large_C = true, BP_SpiderWall_Single_C = true,
+    -- (CloseDoorVentDoor_C not in Chapter 1: it shuts behind each player in the Huggy chase, see P.HUGGY_PATHS; streamed it shut in
+    -- front of the friend who was still behind)
+    vent_door_BP_C = true, CloseDoorVentDoor_C = P.CHAPTER ~= 1 or nil, giftshopdoor_BP_C = true, TwoStateMoveable_C = true,
     boogiebot_cutout_BP_C = true, Bunzo_CutoutBP_C = true, candycat_cutout_BP_C = true, catbee_cutout_BP_C = true,
     Dino_Cart_CutoutBP_C = true, pj_cutout_BP_C = true, Sunflower_Cutout_ButtonBP_C = true,
-    ChooChooTrainPull_C = true,          -- the train handle pulled with the GrabPack
+    -- (second 12-23: not ChooChooTrainPull_C: its own functions run at the friends, with the whistle, see P.Choo)
     -- not here: the furnace doors (BP_FurnaceDoor*) move themselves every tick (open / slam shut in the Mommy
     -- chase); streaming their pose fought that animation - they flickered open/closed and Mommy got through.
     -- not here: gates/doors driven by power (LargeGate_Moveable, EventRaiseLowerDoors...) - their power
     -- signal is replayed, so they animate by themselves in every game; streaming them too would jitter
 }
-local Pose = { parts = {}, byKey = {}, final = {}, scan_at = -100, read_at = 0, sent = {}, off = false, errors = 0, alive_cache = {} }
+local Pose = { parts = {}, byKey = {}, final = {}, scan_at = -100, read_at = 0, sent = {}, off = false, errors = 0, alive_cache = {},
+    hold = {} }
 P.Pose = Pose      -- diagnostics
+-- 1.9.6: a friend opened a Chapter 1 door and coop_world ran the door's own "force open" here (SingleDoors snap
+-- open at once). That jump looked like OUR player moving the door: it was streamed back while the friend's door
+-- was still swinging, the friend's game then held back its final pose as an echo, and this game was left at the
+-- last half-way pose it had received (the power room door stood at 4 degrees = shut for the friend). For a few
+-- seconds after such an event this game only follows the friend's poses for that object and sends none.
+-- molding 12-18: Chapter 2 objects whose pose is NOT streamed. The vent cover after Musical Memory (PullOffVent_C): each game pulls
+-- its own cover with its own hand, the friend's poses written over it made it wobble ("vent door wobbles, not synced"); "off" is shared
+-- by P.Mech (coop_world), the cover then falls in every game.
+-- final 12-19 (bug "the door in the green-hand room opens and closes"): BP_SlidingGate_C runs its own open / close timeline, and its
+-- ElectricalInterface / DoorOpen / DoorClose calls are shared already (live: the friend's gate moves 0.2 s later by itself). The streamed
+-- pose was a second driver: with two games switching it at once the leaf ended open while the gate's own state said closed.
+Pose.CH2_SKIP = { PullOffVent_C = true, BP_SlidingGate_C = true }
+P.pose_hold = function(apath, secs) if apath then Pose.hold[apath] = now() + (secs or 3) end end
 local POSE_EPS_ROT, POSE_EPS_LOC = 0.4, 0.4
 local function pfail(where, err)
     Pose.errors = Pose.errors + 1
@@ -1862,11 +2108,15 @@ local function pfail(where, err)
     if Pose.errors >= 8 then Pose.off = true; log("pose sync switched off after repeated errors") end
 end
 local function pkey_esc(s) return (s:gsub(" ", "%%20")) end
-local function level_placed(path) return path and path:find(":PersistentLevel.", 1, true) and not path:match("_21474%d%d%d%d%d$") end
+local function level_placed(path) return path and path:find(":PersistentLevel.", 1, true) and not (path:match("_2%d%d%d%d%d%d%d%d%d$") and not path:find("UAID_", 1, true)) end
 
-local function read_pose(c, actor)
+local function read_pose(c, actor, w)
+    if w then                                  -- (world 12-21: cut-out boards in world space, see Pose.cutout)
+        local l, r = c:K2_GetComponentLocation(), ROTIN(c:K2_GetComponentRotation())
+        return { r.Pitch, r.Yaw, r.Roll, l.X, l.Y, l.Z }
+    end
     if actor then
-        local l, r = c:K2_GetActorLocation(), c:K2_GetActorRotation()
+        local l, r = c:K2_GetActorLocation(), ROTIN(c:K2_GetActorRotation())
         return { r.Pitch, r.Yaw, r.Roll, l.X, l.Y, l.Z }
     end
     local r, l = c.RelativeRotation, c.RelativeLocation
@@ -1878,16 +2128,72 @@ local function pose_diff(a, b)
     for i = 4, 6 do if math.abs(a[i] - b[i]) > POSE_EPS_LOC then return true end end
     return false
 end
+-- 1.9.7: a vent cover pulled off its frame (PullOffVent*) is let go to physics: the engine detaches it and its "relative"
+-- location is a WORLD position from then on - the friends dropped that as garbage (their cover stayed shut) and wrote
+-- poses onto a cover their own hand held. Off = no pose is read or written any more; "off" itself is shared (P.Mech).
+function Pose.cover_off(e)
+    if e.cover == nil then e.cover = P.CHAPTER == 2 and e.apath:find("PullOffVent", 1, true) ~= nil end
+    return e.cover and not valid(try(function() return e.comp.AttachParent end))
+end
+-- 1.9.7 (beta 12-18 "all cardboard cut-outs not synced"): a cut-out's board ("Cutout") is a free physics body. A friend's pose
+-- switched its physics off for good - from then on that player's own GrabPack could not move it any more (live 12-18: the first
+-- touch of A's hand froze B's copy, sim=false). Now its physics comes back ~1 s after the friend's last pose (it rests where the
+-- friend left it).
+-- (world 12-21, beta "cut-out movement not synced, just floating hands", LIVE: after a reload the board is still ATTACHED to its stand
+-- (no physics until touched) and the remembered final pose - a world place, read from a loose board - was written as RELATIVE: the board
+-- jumped 20-60 m away (log "Bunzo_CutoutBP_2 is parked off the map" 4 s after a load) and was never synced again. Boards are read and
+-- written in world space now.)
+function Pose.cutout(e)
+    if e.cut == nil then e.cut = P.CHAPTER == 2 and e.key:sub(-7) == "|Cutout" and e.apath:lower():find("cutout", 1, true) ~= nil end
+    return e.cut
+end
+function Pose.cutout_tick(e, t)
+    if e.was_sim and not e.moving and not (e.remote_until and t < e.remote_until + 1.0) then
+        e.was_sim, e.sim = nil, nil
+        P.late(function() if Pose.alive(e) then pcall(function() e.comp:SetSimulatePhysics(true) end) end end, "cutout physics")
+    end
+end
+-- (core 12-20) cut-outs the developers parked away from the map (their board lies > 50 m off its actor: Mommy_Text_Cutout_BP_2,
+-- Huggy_Grabpack_cutout_BP2_2...) are none of our business: never read, sent, written, remembered. (1.9.7 put them "back on the stand":
+-- huge boards in the first corridor.) World places are compared: a board with physics is detached, its "relative" place is a world place.
+Pose.park, Pose.nopark = {}, {}
+function Pose.parked(e)
+    if e.cutpart == nil then e.cutpart = P.CHAPTER == 2 and e.apath:lower():find("cutout", 1, true) ~= nil end
+    if not e.cutpart then return false end
+    local ap = pkey_esc(e.apath)
+    local known = Pose.park[ap] == e.aaddr      -- (world 12-21: per loaded copy - a reload looks again)
+    if not known then
+        -- (main 12-21: checked once per loaded copy; a failed read waits 10 s - smoke test: 76 engine errors in a row)
+        if Pose.nopark[ap] == e.aaddr or (e.park_retry and os.clock() < e.park_retry) then return false end
+        if not Pose.alive(e) then return false end
+        local a = StaticFindObject(e.apath)
+        local b = try(function() return a.Cutout end)
+        if not valid(b) then return false end
+        local ok, far = pcall(function()
+            local al, cl = a:K2_GetActorLocation(), b:K2_GetComponentLocation()
+            if Motion.nowhere(al.X, al.Y, al.Z) then return false end
+            return math.abs(cl.X - al.X) + math.abs(cl.Y - al.Y) > 5000 or math.abs(cl.Z - al.Z) > 3000
+        end)
+        if not ok then e.park_retry = os.clock() + 10; return false end
+        if not far then Pose.nopark[ap] = e.aaddr; return false end
+        Pose.park[ap] = e.aaddr
+        log("cut-out %s is parked off the map by the game: left alone", e.apath:match("([^.]+)$") or "")
+    end
+    Pose.final[e.key], e.target, e.was_sim, e.moving = nil, nil, nil, false
+    return true
+end
 local function write_pose(e, v)
     local c = e.comp
+    if e.unseen then return end                -- (its area is not shown yet, see Motion.nowhere)
     if e.actor then
-        c:K2_SetActorLocationAndRotation({ X = v[4], Y = v[5], Z = v[6] }, { Pitch = v[1], Yaw = v[2], Roll = v[3] }, false, {}, true)
+        c:K2_SetActorLocationAndRotation({ X = v[4], Y = v[5], Z = v[6] }, ROT(v[1], v[2], v[3]), false, POUT(), true)
         e.last = v
         return
     end
     if e.sim == nil then e.sim = simulating(c) end
-    if e.sim then pcall(function() c:SetSimulatePhysics(false) end); e.sim = false end
-    c:K2_SetRelativeLocationAndRotation({ X = v[4], Y = v[5], Z = v[6] }, { Pitch = v[1], Yaw = v[2], Roll = v[3] }, false, {}, true)
+    if e.sim then pcall(function() c:SetSimulatePhysics(false) end); e.sim = false; e.was_sim = Pose.cutout(e) or nil end
+    if Pose.cutout(e) then c:K2_SetWorldLocationAndRotation({ X = v[4], Y = v[5], Z = v[6] }, ROT(v[1], v[2], v[3]), false, POUT(), true)
+    else c:K2_SetRelativeLocationAndRotation({ X = v[4], Y = v[5], Z = v[6] }, ROT(v[1], v[2], v[3]), false, POUT(), true) end
     e.last = v
 end
 
@@ -1901,6 +2207,7 @@ do
     local prev_ac = P.assets_changed
     P.assets_changed = function()
         if prev_ac then pcall(prev_ac) end
+        if P.Census then P.Census.want = true end          -- (first 12-23: the parts are stale from here on until the next census: up to 2 min)
         P.LevelGen = (P.LevelGen or 0) + 1
     end
 end
@@ -1917,6 +2224,7 @@ local function alive(e)
     Pose.alive_cache[e.apath] = { t = t, ok = ok }
     return ok
 end
+Pose.alive = alive
 
 -- Every FindAllOf("SomeClass") walks the engine's whole object list (~10-30 ms), even for a class that
 -- doesn't exist in this chapter. Scanning ~50 prop/part classes that way froze the game for 200-300 ms every
@@ -1967,6 +2275,11 @@ local function census_step()
         local n = census_levels()
         if n ~= Census.levels then Census.levels, Census.want = n, true end
     end
+    -- (net 12-24: the lists are only taken over while connected: the census after a death during a lost connection was
+    -- missed, and no door or moving part of ours was sent for up to 2 minutes after we were back)
+    local on = Coop.active()
+    if on and not Census.on then Census.want = true end
+    Census.on = on
     if not ((Census.want and t - Census.at > CENSUS_MIN_GAP) or t - Census.at > CENSUS_EVERY) then return end
     Census.want, Census.at = false, t
     local list = try(function() return FindAllOf("Actor") end) or {}
@@ -2032,7 +2345,7 @@ local function pose_scan()
     local parts, byKey = {}, {}
     local by = census()
     for cls, spec in pairs(POSE_CLASSES) do
-        for _, a in ipairs(by[cls] or {}) do
+        for _, a in ipairs((P.CHAPTER == 2 and Pose.CH2_SKIP[cls]) and {} or by[cls] or {}) do
             local path = valid(a) and fullpath(a)
             if level_placed(path) then
                 local comps = {}
@@ -2066,11 +2379,18 @@ local function pose_scan()
                     local caddr = addr(it.c)
                     local e = { key = key, comp = it.c, actor = it.actor, apath = path, aaddr = aaddr, caddr = caddr, lgen = P.LevelGen or 0 }
                     -- reuse the old entry only if it is the very same object (compared by address, never touched)
-                    if old and old.caddr and old.caddr == caddr and old.aaddr == aaddr then e = old else
-                        local ok, v = pcall(read_pose, it.c, it.actor)
+                    if old and old.caddr and old.caddr == caddr and old.aaddr == aaddr then
+                        -- (first 12-23, LIVE 3 windows: an area load (P.assets_changed) makes every part stale; the same object was taken over here WITH its old
+                        -- LevelGen: never alive again, not sent and not moved any more (the chair door stayed shut at the friends). Seen just now = fresh)
+                        e = old; e.comp, e.lgen = it.c, P.LevelGen or 0
+                    else
+                        local ok, v = pcall(read_pose, it.c, it.actor, Pose.cutout(e))
                         e.last = ok and v or nil
                     end
-                    if al then e.pos = { al.X, al.Y, al.Z } end
+                    if al and Motion.nowhere(al.X, al.Y, al.Z) then
+                        e.pos = nil                        -- (area not shown yet: place unknown, see Motion.nowhere)
+                        if e.actor then e.unseen, e.last = true, nil end
+                    elseif al then e.pos = { al.X, al.Y, al.Z } end
                     parts[#parts + 1] = e
                     byKey[key] = e
                 end
@@ -2080,6 +2400,88 @@ local function pose_scan()
     Pose.parts, Pose.byKey = parts, byKey
 end
 
+-- (games 12-19, bug 21, LIVE: the place where the Barry cart came to rest was put back after a reload at the spiral staircase and
+-- sent to everyone who joined: his cart jumped from its start to the end of the track (nobody could ride it again). The cart has no
+-- remembered place: after a load it stands where the game puts it)
+function Pose.ride(key) return key:find("MoveableCart", 1, true) ~= nil end
+-- (grab 12-21, "when u are in the way of someone dragging Barry's cart u get stuck"): the friend's cart is put at its new place without a
+-- sweep, into our player, who then hangs inside it. Until 1.9.11 he was moved along by the cart's step: over the edge of the platform
+-- (sleep 12-22 22:28, dead), and who stood ON a part of the cart below its highest point got the step twice ("got dragged with barry").
+-- (first 12-23, 30) Nobody is moved any more: the cart goes through who is in its way (his moves ignore it until it is clear of him);
+-- who stands on it rides along by the game itself.
+function Pose.rides(pw, cart)
+    local b = try(function() return pw.CharacterMovement:GetMovementBase() end)
+    local o = valid(b) and try(function() return b:GetOwner() end)
+    return valid(o) and addr(o) == addr(cart)
+end
+function Pose.inbox(pw, cart, dx, dy, dz, r)
+    local o, x = MapCam.OUT.fresh(5), POUT()                  -- (UE4SS keeps every out table: no new ones)
+    cart:GetActorBounds(true, o, x, false)
+    local me = pw:K2_GetActorLocation()
+    return o.X and x.X and math.abs(me.X - o.X - dx) < x.X + r and math.abs(me.Y - o.Y - dy) < x.Y + r and math.abs(me.Z - o.Z - dz) < x.Z + 90
+end
+-- (first 12-23, 30, LIVE 3 windows) Whose cart is it? Every game near it sent its own cart, which always rolls a few mm: who pushed it (after the gate it has
+-- no handle, it is pushed from behind) got it put back every second = "im stuck", it could not be moved while a friend stood near. Now one owner:
+-- who pulls the handle or stands at its push side in his own game (as its blueprint asks). Two at once: the lower player number. The others follow.
+function Pose.drives(e)
+    local a, pw = e.comp, Game.pawn
+    if not valid(pw) or Game.dead or Pose.rides(pw, a) then return false end
+    local h = a.HandleA                          -- (gone behind the gate; PullingHandleA is only set there)
+    local g = valid(h) and h.ExtendoGrab_Component
+    return valid(g) and valid(g["Attached Extendo Hand"]) or a.PushBox:IsOverlappingActor(pw) == true
+end
+function Pose.own_tick(e, t)                     -- true = our cart: we send it, nobody moves it here
+    if t - (e.yield_at or -10) > 1 then
+        local ok, d = pcall(Pose.drives, e)
+        if ok and d then
+            e.drive_at = t
+            if not e.mine then e.mine = true; log("Barry's cart: ours now") end
+            e.target, e.remote_until = nil, nil
+        end
+    end
+    return e.mine == true
+end
+function Pose.own_take(e, from)                  -- a friend's pose: false = not for us, we have it in hand
+    local t = now()
+    if e.mine and t - (e.drive_at or -10) < 0.6 and (P.Net.myid or 0) < (tonumber(from) or 99) then return false end
+    if e.mine then log("Barry's cart: player %s has it now", tostring(from)) end
+    e.mine, e.yield_at = false, t
+    return true
+end
+-- (first 12-23, 30, LIVE 3 windows, read from the blueprint) At the last gate the cart is put on its own short track (UsePushThrough): every tick back to
+-- where IT is on it, and it only goes on when somebody pulls / pushes in the same game. The friends' cart stayed locked there: it jumped back to the
+-- gate and forth every 2-3 s, through the walls, for all, for good, and threw the rider off. A friend took it past the gate = it is past here too
+function Pose.gate(e, tg)
+    local a = e.comp
+    if a.UsePushThrough ~= true then return end
+    local l = a.BarryPushThroughSpline.Spline:GetLocationAtSplinePoint(0, 1)
+    if (tg[4] - l.X) ^ 2 + (tg[5] - l.Y) ^ 2 < 120 * 120 then return end
+    a.PlayerWantsToPass = true
+    a.PushThroughProgress = a.BarryPushThroughSpline.Spline:GetSplineLength()
+    a.UsePushThrough = false
+    log("Barry's cart: a friend took it through the gate - free here too")
+end
+function Pose.push(e, v)
+    local pw = Game.pawn
+    if not (e.actor and e.last and Pose.ride(e.key) and valid(pw)) or Pose.thru then return end
+    local dx, dy, dz = v[4] - e.last[4], v[5] - e.last[5], v[6] - e.last[6]
+    if dx * dx + dy * dy < 0.01 or not Pose.inbox(pw, e.comp, dx, dy, dz, 40) then return end
+    if Pose.rides(pw, e.comp) then Pose.rode_at = now() end
+    if now() - (Pose.rode_at or -10) < 1.5 then return end                                      -- (on it, or just jumping on it)
+    pw.CapsuleComponent:IgnoreActorWhenMoving(e.comp, true)
+    Pose.thru = { e = e, pw = addr(pw), at = now() }
+    log("Barry's cart (moved by a friend) goes through us")
+end
+function Pose.thru_tick(t)                       -- solid again as soon as we are clear of it (or it is gone / we respawned)
+    local T, pw = Pose.thru, Game.pawn
+    if t - T.at < 0.3 then return end
+    T.at = t
+    if not (valid(pw) and addr(pw) == T.pw and alive(T.e)) then Pose.thru = nil; return end
+    if Pose.inbox(pw, T.e.comp, 0, 0, 0, 45) then return end
+    pw.CapsuleComponent:IgnoreActorWhenMoving(T.e.comp, false)
+    Pose.thru = nil
+    log("Barry's cart is clear of us: solid again")
+end
 local function pose_send(e, v, final)
     Coop.send_event("pose", ("%s %.2f %.2f %.2f %.1f %.1f %.1f %d"):format(e.key, v[1], v[2], v[3], v[4], v[5], v[6], final and 1 or 0))
 end
@@ -2096,15 +2498,22 @@ local function pose_tick(dt)
         if S then S.x_pscan = (S.x_pscan or 0) + os.clock() - c0 end
         if os.clock() - c0 > 0.005 then log("slow: pose scan %.1f ms (%d parts)", (os.clock() - c0) * 1000, #Pose.parts) end
     end
+    if Pose.thru then pcall(Pose.thru_tick, t) end
     -- remote targets: ease towards them every frame
     for _, e in ipairs(Pose.parts) do
-        if e.target and e.remote_until and t < e.remote_until and alive(e) then
+        if e.target and e.remote_until and t < e.remote_until and alive(e) and not Pose.cover_off(e) and not Pose.parked(e) then
             local cur, tg = e.last or e.target, e.target
             local k = math.min(1, dt * 15)
             local v = {}
             for i = 1, 3 do v[i] = cur[i] + ((((tg[i] - cur[i] + 540) % 360) - 180) * k) end
             for i = 4, 6 do v[i] = cur[i] + (tg[i] - cur[i]) * k end
-            local ok, err = pcall(write_pose, e, v)
+            if e.actor and P.CHAPTER == 2 then
+                if Pose.ride(e.key) then pcall(Pose.gate, e, tg) end
+                pcall(Pose.push, e, v)
+            end
+            local okc, hold = pcall(P.Chair.first, e, tg)          -- (first 12-23: the chair on the door goes first)
+            local ok, err = true, nil
+            if okc and hold then e.remote_until = math.max(e.remote_until, t + 0.5) else ok, err = pcall(write_pose, e, v) end
             if not ok then pfail("apply", err) end
         end
     end
@@ -2112,28 +2521,53 @@ local function pose_tick(dt)
     Pose.read_at = t
     -- only parts near this player can be moved by this player; far ones are just re-checked rarely
     local me = Game.pawn and try(function() return Game.pawn:K2_GetActorLocation() end)
+    -- (games 12-18, bug 21: a player who joined / loaded at the spiral staircase streamed the Barry cart as HIS game's load and
+    -- cutscene put it - the others' cart jumped onto them: "im inside barry", noku thrown into the air. A whole moving actor
+    -- (cart, crane, dino) is only streamed when OUR player moves it: near it, not right after our spawn or a cutscene here)
+    local still = (P.SpawnAt and t - P.SpawnAt < 8) or t - (P.LocalSeqAt or -100) < 15 or Game.dead
     local slow = t - (Pose.slow_at or 0) > 2
     if slow then Pose.slow_at = t end
     for _, e in ipairs(Pose.parts) do
         local near = true
+        if Pose.cutout(e) then Pose.cutout_tick(e, t) end
+        if slow and not e.pos and P.CHAPTER == 2 and alive(e) then     -- (its area may be shown by now)
+            local l = try(function() return StaticFindObject(e.apath):K2_GetActorLocation() end)
+            if l and not Motion.nowhere(l.X, l.Y, l.Z) then e.pos = { l.X, l.Y, l.Z } end
+        end
         if me and e.pos and not e.actor then
             local dx, dy, dz = e.pos[1] - me.X, e.pos[2] - me.Y, e.pos[3] - me.Z
             near = dx * dx + dy * dy + dz * dz < 2500 * 2500
         end
+        -- (second 12-23: the chase door the game has just shut and locked behind us: the friends' stays open for them, see P.no_share)
+        if e.story == nil then e.story = P.CHAPTER == 2 and e.apath:find("Mommy_Chase_Redone:PersistentLevel.DoorBP_5", 1, true) ~= nil end
+        if e.story and alive(e) and try(function() return StaticFindObject(e.apath)["Locked?"] end) == true then Pose.hold[e.apath] = t + 0.5 end
         -- 1.7.7: the game settling a part right after a remote pose is not this player moving it (that echo
         -- went back as a new final pose and the two games fought over it)
         local echo = e.remote_until and t < e.remote_until + 1.5
-        if echo and not (t < e.remote_until) and alive(e) then
-            local okr, vr = pcall(read_pose, e.comp, e.actor); if okr then e.last = vr end
-        elseif (near or e.moving) and not echo and alive(e) then
-            local ok, v = pcall(read_pose, e.comp, e.actor)
-            if ok then
+        local held = Pose.hold[e.apath]
+        if held and t >= held then Pose.hold[e.apath] = nil; held = nil end
+        if e.actor and not e.moving and not held and still then held = true end
+        if e.actor and P.CHAPTER == 2 and Pose.ride(e.key) and alive(e) then
+            if still or not Pose.own_tick(e, t) then held = true elseif t - (e.drive_at or -10) < 0.6 then echo = false end
+        end
+        if e.unseen then                                 -- shown by now? (also while a friend's poses keep coming in)
+            local okr, vr = false, nil
+            if alive(e) then okr, vr = pcall(read_pose, e.comp, e.actor, Pose.cutout(e)) end
+            if okr and not Motion.nowhere(vr[4], vr[5], vr[6]) then e.unseen, e.last, e.final_applied = nil, vr, nil end
+        elseif (held or (echo and not (t < e.remote_until))) and alive(e) then
+            local okr, vr = pcall(read_pose, e.comp, e.actor, Pose.cutout(e)); if okr then e.last = vr end
+            if held then e.moving = false end
+        elseif (near or e.moving) and not echo and alive(e) and not Pose.cover_off(e) and not Pose.parked(e) then
+            local ok, v = pcall(read_pose, e.comp, e.actor, Pose.cutout(e))
+            if ok and e.actor and Motion.nowhere(v[4], v[5], v[6]) then
+                e.unseen, e.last, e.moving = true, nil, false
+            elseif ok then
                 if pose_diff(v, e.last) then
                     e.last, e.moved_at, e.moving = v, t, true
                     if t - (e.sent_at or 0) > 0.08 then e.sent_at = t; pose_send(e, v, false) end
                 elseif e.moving and t - (e.moved_at or 0) > 0.6 then
                     e.moving = false
-                    Pose.final[e.key] = v
+                    if not Pose.ride(e.key) then Pose.final[e.key] = v; v.t = t end
                     pose_send(e, v, true)                         -- came to rest: the final pose
                 elseif not e.moving then
                     -- after a level reload a part is back at its start pose: put it where it was left
@@ -2155,19 +2589,23 @@ Coop.on("pose", function(from, rest)
     local v = { tonumber(a), tonumber(b), tonumber(c), tonumber(x), tonumber(y), tonumber(z) }
     -- public rooms: ignore garbage (nan / absurd values)
     for i = 1, 6 do if not v[i] or v[i] ~= v[i] or math.abs(v[i]) > 2000000 then return end end
+    if key:sub(-7) == "|@actor" and Motion.nowhere(v[4], v[5], v[6]) then return end
     local e = Pose.byKey[key]
+    if Pose.park[key:match("^(.-)|") or ""] and not e then return end
+    if e and Pose.parked(e) then return end
     if e and not e.actor and e.last then
         -- a part moves within its object: a relative offset of more than 30 m is not a real pose
         for i = 4, 6 do if math.abs(v[i] - e.last[i]) > 3000 then return end end
     end
-    if fin == "1" then Pose.final[key] = v end
+    if e and e.actor and P.CHAPTER == 2 and Pose.ride(key) and not Pose.own_take(e, from) then return end
+    if fin == "1" and not Pose.ride(key) then Pose.final[key] = v; v.t = now() end
     if not e then return end                       -- not loaded here: the final pose is applied when it is
     e.target, e.remote_until, e.moving = v, now() + (fin == "1" and 1.5 or 0.8), false
 end)
 -- late joiners get every final pose
 table.insert(Handlers.join, function(id)
     for key, v in pairs(Pose.final) do
-        Coop.send_to(id, "pose", ("%s %.2f %.2f %.2f %.1f %.1f %.1f 1"):format(key, v[1], v[2], v[3], v[4], v[5], v[6]))
+        if Coop.news(v.t) then Coop.send_to(id, "pose", ("%s %.2f %.2f %.2f %.1f %.1f %.1f 1"):format(key, v[1], v[2], v[3], v[4], v[5], v[6])) end      -- (modreview 12-23: see Coop.news)
     end
 end)
 table.insert(Handlers.unload, function() Pose.parts, Pose.byKey, Pose.scan_at, Pose.alive_cache = {}, {}, -100, {} end)
@@ -2199,7 +2637,8 @@ local function anim_scan()
                         local key = pkey_esc(path .. "|" .. prop)
                         local e = Anim.byKey[key]
                         local caddr = addr(c)
-                        if not (e and e.caddr == caddr) then
+                        if e and e.caddr == caddr and e.aaddr == addr(a) then e.comp, e.lgen = c, P.LevelGen or 0      -- (see pose_scan)
+                        else
                             e = { key = key, comp = c, apath = path, aaddr = addr(a), caddr = caddr, lgen = P.LevelGen or 0 }
                             local ok, v = pcall(anim_read, c)
                             e.last = ok and v or nil
@@ -2245,7 +2684,7 @@ local function anim_tick()
                     Coop.send_event("apose", ("%s 0 %.4f %s"):format(e.key, v[2], v[1]))
                 elseif e.moving and t - (e.moved_at or 0) > 0.6 then
                     e.moving = false
-                    Anim.final[e.key] = v
+                    Anim.final[e.key] = v; v.t = t
                     Coop.send_event("apose", ("%s 1 %.4f %s"):format(e.key, v[2], v[1]))
                 elseif not e.moving then
                     local fv = Anim.final[e.key]          -- after a reload: back to where it was left
@@ -2263,7 +2702,7 @@ Coop.on("apose", function(from, rest)
     local key, fin, pos, asset = rest:match("^(%S+) (%d) (%S+) (%S+)$")
     pos = tonumber(pos)
     if not key or not pos or pos ~= pos or pos < 0 or pos > 1000 or not asset:find("^/Game/") then return end
-    if fin == "1" then Anim.final[key] = { asset, pos } end
+    if fin == "1" then Anim.final[key] = { asset, pos, t = now() } end
     local e = Anim.byKey[key]
     if e and alive(e) then
         -- animation calls only from the late queue (main.lua Late: after the frame's animation tasks)
@@ -2276,7 +2715,7 @@ Coop.on("apose", function(from, rest)
     end
 end)
 table.insert(Handlers.join, function(id)
-    for key, v in pairs(Anim.final) do Coop.send_to(id, "apose", ("%s 1 %.4f %s"):format(key, v[2], v[1])) end
+    for key, v in pairs(Anim.final) do if Coop.news(v.t) then Coop.send_to(id, "apose", ("%s 1 %.4f %s"):format(key, v[2], v[1])) end end
 end)
 table.insert(Handlers.unload, function() Anim.parts, Anim.byKey, Anim.scan_at = {}, {}, -100 end)
 -- physics props moved by other players: late queue only
@@ -2299,10 +2738,10 @@ end
 -- Whack-a-Wuggy is played TOGETHER: every hit ("Add Hit") counts in every game, so both players' hits add up
 -- to the 40 needed. (Statues is an escape - each player has to get out themselves - so it is not shared.)
 local MINIGAMES = {
-    { cls = "GameshowController_C", win = "WinTheGame", wonVar = "GameWon" },                       -- Musical Memory
+    { cls = "GameshowController_C", win = "WinTheGame", wonVar = "GameWon", mm = true },            -- Musical Memory (+ MM below)
     -- (no direct win: "Win!"/"Complete Game" called from outside reset the game - tested. Shared hits make
     -- every game reach the 40 hits itself and win on its own.)
-    { cls = "Whack-A-Mole_Controller_C", wonVar = "Won Game", share = { "Add Hit" } },               -- Whack-a-Wuggy
+    -- (Whack-a-Wuggy: see P.WW below - one shared game since 1.9.6)
 }
 P.MINIGAMES = MINIGAMES
 for _, g in ipairs(MINIGAMES) do CENSUS_WANT[g.cls] = true end
@@ -2350,9 +2789,11 @@ local function mg_hook(from_census)
             end
             if cp then
                 local all = true
+                local wait                                  -- (a hook only held back by the 3 s gap: not a failure)
                 local wanted = {}
                 if g.win then wanted[#wanted + 1] = { g.win, mg_win_cb(i) } end
                 for j, fn in ipairs(g.share or {}) do wanted[#wanted + 1] = { fn, mg_share_cb(i, j) } end
+                if g.mm and P.MM then wanted[#wanted + 1] = { "ButtonSmacked", P.MM.smack_cb } end
                 for _, w in ipairs(wanted) do
                     local key = cp .. ":" .. w[1]
                     if not MG.ok[key] then
@@ -2361,7 +2802,21 @@ local function mg_hook(from_census)
                         local fo = try(StaticFindObject, key)
                         local flags = valid(fo) and try(function() return fo:GetFunctionFlags() end)
                         local ok = false
+                        -- 1.9.6: right after a load "UFunction::Func: 0x0" (not linked yet) is a UE4SS error that
+                        -- escapes pcall and ends this function before MG.ok is set: it was tried again every census
+                        -- step (37 times in one second in a test, each leaking UE4SS stack). Counted BEFORE the call:
+                        -- at most every 3 s, at most 5 times.
+                        MG.tries = MG.tries or {}
+                        local tr = MG.tries[key] or { n = 0, at = now() + 5 }     -- (12-30: the first try 8 s after the class was seen; at once and after 3 s it failed)
+                        MG.tries[key] = tr
+                        if tr.n >= 5 then
+                            flags = nil; MG.ok[key] = "failed"; log("minigame hook %s: 5 tries failed - not retried", w[1])
+                        elseif now() - tr.at < 3 then
+                            flags = nil; wait = math.max(wait or 0, tr.at + 3)
+                        end
                         if flags and flags ~= 0 then
+                            tr.n, tr.at = tr.n + 1, now()
+                            if tr.n > 1 then log("minigame hook %s: try %d", w[1], tr.n) end
                             ok = pcall(RegisterHook, key, w[2])
                             -- a RegisterHook that failed is never repeated (each failure leaks UE4SS stack)
                             if not ok then MG.ok[key] = "failed"; log("minigame hook %s failed - not retried", w[1]) end
@@ -2371,6 +2826,8 @@ local function mg_hook(from_census)
                 end
                 MG.fails = MG.fails or {}
                 if all then MG.hooked[g.cls] = true
+                elseif wait then
+                    MG.retry_at = math.max(MG.retry_at or 0, wait)     -- (keeps the class: the timed retry can use it)
                 else
                     MG.fails[g.cls] = (MG.fails[g.cls] or 0) + 1
                     MG.cp[g.cls] = nil                          -- look the class up again next time
@@ -2415,6 +2872,1176 @@ Coop.on("mg", function(from, rest)
     popup(kind == "win" and (pname(from) .. " won the game for everyone") or (pname(from) .. " cleared the round"))
 end)
 
+-- molding 12-20 (bug 11, LIVE): the win was sent once. Who was dead / loading at that moment came back with the game not won: vent locked and
+-- the area behind it (vents_memory_to_revoketoy, shown by the game's end) missing = fell out of bounds next to the friends.
+-- Now the win is a team state (P.Mech): it is applied to every later copy of the room as well.
+if P.Mech and ENABLE_MINIGAMES then
+    P.Mech.CLS.GameshowController_C = { read = function(a) return a.GameWon == true end, grace = 2, apply = function(a, path)
+        local _, lc = P.cp_info()
+        if lc < 5 or lc > 12 then return end
+        P.late(function()
+            local g = StaticFindObject(path)
+            if not valid(g) or g.GameWon == true then return end
+            MG.applying = true
+            local ok = pcall(function() g:WinTheGame() end)
+            MG.applying = false
+            log("Musical Memory: already won by the team - won here too %s", ok and "" or "FAILED")
+        end, "mm team win")
+    end }
+end
+
+------------------------------------------------------------------ Musical Memory played together (1.9.6)
+-- Before, only the win was shared: every player had an own random pattern ("only the end is shared"). Now:
+--  * one pattern for the team: each game sends its pattern (CurrentTargetPattern = colour/symbol bytes) when it
+--    changes; a game follows the pattern of the player with the LOWEST id who plays the same round (heard within
+--    the last 3 s; resent every 2 s). Our own random new element is overwritten with the leader's before it is shown (the display
+--    shows one element every 0.8 s). Was it shown already, the pattern is shown again once the display is idle.
+--  * every button hit counts for everyone: ButtonSmacked(value) is sent with the state before the hit (round,
+--    pattern length, position, pattern checksum); a game in exactly that state gets the same hit (right or wrong). Hit the same
+--    button at once: the later message finds the position moved on and is dropped.
+-- Tested live: writing CurrentTargetPattern elements is accepted by the game, DisplayPatternToPlayer with
+-- DisplayPatternProgress = 0 shows the whole pattern again and ends waiting for hits.
+local MM = { CLS = "GameshowController_C", path = nil, t = -100, sent = "", peers = {}, cache = nil, redisp = false, NEAR = 4000 }
+P.MM = MM
+function MM.ctrl()
+    -- the controller's path, once known, is looked up by name again (a death reloads the room: waiting for the
+    -- next census left the game unsynced for up to 2 min - live 12-17, Bunzo kills often)
+    local path = MM.path or MM.known
+    if not path then
+        -- (the census lists are only usable in the frame the census ran: freed actors crash UE4SS)
+        if not P.Census.fresh then return nil end
+        local a = (census()[MM.CLS] or {})[1]
+        path = valid(a) and fullpath(a) or nil
+        if not path then return nil end
+    elseif not MM.path and now() - (MM.miss_at or -100) < 1 then
+        return nil                                   -- (not loaded here: look again once a second)
+    end
+    local g = try(StaticFindObject, path)
+    if not valid(g) then MM.path, MM.miss_at = nil, now(); return nil end
+    MM.path, MM.known = path, path
+    return g
+end
+function MM.read(g)
+    local pat = {}
+    local ok = pcall(function() g.CurrentTargetPattern:ForEach(function(_, e) pat[#pat + 1] = e:get() end) end)
+    if not ok then return nil end
+    -- (the position in the pattern is the length of PlayerPatternProgress - CurrentButtonIndexToPush stays 0)
+    local done = try(function() return g.PlayerPatternProgress:GetArrayNum() end)
+    if not tonumber(done) then return nil end
+    return { r = tonumber(g.CurrentRound) or 0, pat = pat, idx = tonumber(done), need = tonumber(g.CurrentPatternsNeededToProceed) or 0,
+             lock = g.GameLock == true, disp = tonumber(g.DisplayPatternProgress) or 0, won = g.GameWon == true }
+end
+-- short checksum of a pattern: a friend's hit is only applied to the same pattern (else a right hit there is a
+-- wrong one here and loses the round)
+function MM.sum(pat)
+    local h = 7
+    for k = 1, #pat do h = (h * 31 + (tonumber(pat[k]) or 0)) % 1000003 end
+    return h
+end
+-- (games2 12-22, LIVE: the round-5 win button (WinSimonButton) turns round the room until a hand hits it; the hit stops it (Rotate off, sign
+-- off, break) and runs WinTheGame. A team win applied here ran only WinTheGame (also after a reload: the game raised the button again later):
+-- our button kept turning with its sign in the dark room, and a friend who shot it ran WinTheGame a 2nd time (one more WAM_EntranceKey, win
+-- text / sounds / end handlers again). A won game's button that turns is stopped as by a hit; Hits = HitsToWin: a later shot only lets go.)
+function MM.win_stop(g)
+    local w = valid(g) and try(function() return g.WinSimonButton end)
+    if not (valid(w) and w.Rotate == true) then return end
+    pcall(function() w.Rotate = false; w.Hits = math.max(tonumber(w.Hits) or 0, tonumber(w.HitsToWin) or 1) end)
+    if w.Broken ~= true then pcall(function() w:BreakAnimation(0) end) end
+    log("Musical Memory: won here - our win button stopped like the winner's")
+end
+-- our hit (hook runs after the body: the state before it is the cache of this frame's tick)
+MM.smack_cb = function(ctx, v)
+    if MG.applying or not Coop.active() then return end
+    local c = MM.cache
+    local val = try(function() return v:get() end)
+    if not (c and tonumber(val)) then return end
+    if c.lock then return end   -- (molding 12-20, LIVE: a press our game ignored counted as a wrong one at the friends)
+    Coop.send_event("mm", ("s %d %d %d %d %d"):format(c.r, #c.pat, c.idx, tonumber(val), MM.sum(c.pat)))
+    local g = MM.ctrl()
+    MM.cache = g and MM.read(g) or nil                -- (what our next press builds on)
+end
+-- one hit on our controller from the network (a friend's hit or a catch-up hit; never sent back)
+function MM.hit(g, val)
+    MG.applying = true
+    local ok = pcall(function() g:ButtonSmacked(val) end)
+    MG.applying = false
+    MM.cache = nil
+    -- (molding 12-20, bug "the right first colour counted as wrong": our player presses the same button a moment after a friend's press
+    -- of it was applied here: it counted as the NEXT colour = wrong. Our own presses do not count for a moment after a friend's one)
+    -- (first 12-23, LIVE 3 players with real hands: that rule locked the WHOLE board 0.6 s: 51 of 134 presses, also the right next colour, did
+    -- nothing and the pads went grey = "errors all the time". Now only the button the friend just pressed lets go of a hand ("Broken", asked by
+    -- nothing else in the blueprint), and not when it is the next colour as well. After the LAST colour of a pattern the game locks itself 0.4 s
+    -- later: a 2nd press of it in that time was a wrong answer for all: locked at once)
+    local c = ok and MM.read(g)
+    if c and not c.won and not c.lock and c.idx > 0 then
+        if c.idx >= #c.pat then c.lock = pcall(function() g.GameLock = true end)
+        elseif c.pat[c.idx + 1] ~= val then
+            local b = MM.by_index(g, val)
+            if b and b.Broken ~= true and pcall(function() b.Broken = true end) then MM.guards[fullpath(b)] = { at = now(), v = val } end
+        end
+    end
+    MM.cache = c or nil                                -- (our own press right after it, before the next look: it was never sent)
+    return ok
+end
+MM.GUARD, MM.guards = 0.6, {}
+function MM.by_index(g, v)                               -- the button of a pattern value (raised one first: a value can exist twice before round 4)
+    local best
+    local function add(b) if valid(b) and tonumber(b.Index) == v and (not best or (b.ButtonExtended == true and best.ButtonExtended ~= true)) then best = b end end
+    for _, n in ipairs({ "Buttons", "SymbolButtons" }) do pcall(function() g[n]:ForEach(function(_, e) add(e:get()) end) end) end
+    return best
+end
+function MM.unguard(g, all)                              -- time is up / it is the next colour now: the button counts again
+    if not next(MM.guards) then return end
+    local c, t = MM.read(g), now()
+    for p, G in pairs(MM.guards) do
+        if all or t - G.at > MM.GUARD or not c or c.lock or c.won or c.pat[c.idx + 1] == G.v then
+            MM.guards[p] = nil
+            local b = try(StaticFindObject, p)
+            if valid(b) and not (c and c.won) then pcall(function() b.Broken = false end) end
+        end
+    end
+end
+Coop.on("mm", function(from, rest)
+    local kind, a = rest:match("^(%a) (.*)$")
+    if kind == "p" then                          -- state: "p <round> <hits done> <patterns still needed> v,v,v"
+        local r, i, nd, list = (a or ""):match("^(%-?%d+) (%d+) (%-?%d+) ([%d,]*)$")
+        if not r then return end
+        local pat = {}
+        for x in list:gmatch("%d+") do pat[#pat + 1] = tonumber(x) end
+        local q = MM.peers[from] or {}
+        q.r, q.idx, q.need, q.pat, q.t = tonumber(r), tonumber(i), tonumber(nd), pat, now()
+        MM.peers[from] = q
+    elseif kind == "t" then
+        local q = MM.peers[from] or { t = -100, r = -1, pat = {} }
+        q.st, q.st_at = tonumber(a) or 0, now()
+        MM.peers[from] = q
+    elseif kind == "g" or kind == "c" then
+        -- colour plan "g <round> v,v,v <age> <maker>" (MM.plan_tick) / the 4 first buttons' colours "c <round> v,v,v,v <age> <maker>"
+        -- (MM.cols_tick). molding 12-18: age = seconds since the list was made, maker = whose game made it (see MM.pick)
+        -- (review 12-19: 5th field = version: the maker counts it up when his list changes, see MM.source)
+        local r, list, age, mk, ver = (a or ""):match("^(%d+) ([%d,]+) ?([%d%.]*) ?(%d*) ?(%d*)$")
+        if not r or #list > (kind == "g" and 400 or 40) then return end
+        local vals = {}
+        for x in list:gmatch("%d+") do vals[#vals + 1] = kind == "g" and math.min(tonumber(x) or 500, 500) or tonumber(x) end
+        if kind == "c" and not MM.cols_ok(vals) then return end      -- (mm 12-22: a list from before a setup = all red, never taken)
+        local q = MM.peers[from] or { t = -100, r = -1, pat = {} }
+        q[kind] = { r = tonumber(r), vals = vals, t = now(), at = now() - (tonumber(age) or 0), id = tonumber(mk) or from, v = tonumber(ver) or 0 }
+        MM.peers[from] = q
+    elseif kind == "s" then                              -- hit: "s <round> <len> <idx> <value>"
+        local r, n, i, val, sum = (a or ""):match("^(%-?%d+) (%d+) (%d+) (%d+) ?(%d*)$")
+        local g = r and MM.ctrl()
+        if not g then return end
+        local c = MM.read(g)
+        if not c or c.won or c.r ~= tonumber(r) or #c.pat ~= tonumber(n) or c.idx ~= tonumber(i)
+            or (sum ~= "" and tonumber(sum) ~= MM.sum(c.pat)) then
+            log("Musical Memory: %s's hit dropped (we are at round %s, %d long, #%s)", pname(from), tostring(c and c.r), c and #c.pat or -1, tostring(c and c.idx))
+            return
+        end
+        local ok = MM.hit(g, tonumber(val))
+        log("Musical Memory: %s's hit (%s) applied here %s", pname(from), val, ok and "" or "FAILED")
+    end
+end)
+table.insert(Handlers.leave, function(id) MM.peers[id] = nil end)
+-- a friend in the same round with the same pattern got further (a hit message dropped on the way, or both hit at
+-- once): give our game the missing RIGHT hits (taken from the pattern), one per 0.3 s. Also completes our pattern
+-- when the friend's game already added the next element to it. Both games end up at the furthest progress.
+function MM.catch_up(g, c, t)
+    if c.lock or t - (MM.cu_at or -100) < 0.3 then return end
+    for id, q in pairs(MM.peers) do
+        -- a friend is a round further (we lost a hit, died, or the games counted patterns differently) for 3 s:
+        -- finish our round - "patterns still needed" set to 1, then the right hits of our current pattern
+        if t - q.t < 3 and q.r > c.r then
+            q.ahead = q.ahead or t
+            if t - q.ahead > 3 and c.idx < #c.pat then
+                MM.cu_at = t
+                if c.need ~= 1 then pcall(function() g.CurrentPatternsNeededToProceed = 1 end) end
+                local v = c.pat[c.idx + 1]
+                local ok = MM.hit(g, v)
+                log("Musical Memory: %s is a round further - finishing ours (hit %d at #%d) %s", pname(id), v, c.idx, ok and "" or "FAILED")
+                return
+            end
+        else
+            q.ahead = nil
+        end
+        if t - q.t < 3 and q.r == c.r and (#q.pat == #c.pat or #q.pat == #c.pat + 1) then
+            local same = true
+            for k = 1, #c.pat do if q.pat[k] ~= c.pat[k] then same = false; break end end
+            local behind = (#q.pat == #c.pat and q.idx > c.idx) or #q.pat == #c.pat + 1
+            if same and behind and c.idx < #c.pat then
+                MM.cu_at = t
+                local v = c.pat[c.idx + 1]
+                local ok = MM.hit(g, v)
+                log("Musical Memory: caught up with %s (hit %d at #%d) %s", pname(id), v, c.idx, ok and "" or "FAILED")
+                return
+            end
+        end
+    end
+end
+-- 1.9.7: one colour plan for the team. The game picks a pattern's next colour from RoundGamePlan (500 = "any",
+-- other values = a fixed button, e.g. the new ones of round 3) and shows it in the SAME frame (AddOneToPattern ->
+-- ColorFlash -> DisplayPatternToPlayer, live 2026-12-17). Overwriting the pattern afterwards always came too late: the
+-- wrong colour was on screen already and the pattern was shown a second time on top ("6 colours very fast"). Now the
+-- leader (lowest id who plays this round) fills the 500s when the round is set up, ~3 s before its first colour, and
+-- the others copy the list: every game then shows the same colours by itself.
+-- (mm 12-22, M6 LIVE: a game that came in late took the leader's whole round-2 pattern ("whole pattern of X taken"); its own
+-- AddSpecificButton for the violet button never ran: violet Index stayed 0 and every button added later got one less (orange 4, white 5,
+-- symbols 6-10; a full game: violet 4 = VioletIndex, orange 5, white 6, symbols 7-11 in SymbolButtons order). The same pattern value was
+-- another button there: its board showed other colours / symbols and its violet button could not be pressed right. Put back to that order.)
+function MM.idx_fix(g, c)
+    local vi = tonumber(g.VioletIndex) or 4
+    local list = {}
+    for _, n in ipairs({ "VioletButton", "OrangeButton", "WhiteButton" }) do local b = g[n]; list[#list + 1] = valid(b) and b or false end
+    pcall(function() g.SymbolButtons:ForEach(function(_, e) local b = e:get(); if valid(b) then list[#list + 1] = b end end) end)
+    local need_v = c.r >= 3
+    for _, x in ipairs(c.pat) do if x == vi then need_v = true end end
+    local n = 0
+    for k, b in ipairs(list) do
+        local i = b and tonumber(b.Index)
+        -- (0 = not added by this game yet: left alone, the game gives it its index itself - only the violet one is put in when it belongs)
+        if i and i ~= vi + k - 1 and (i ~= 0 or (k == 1 and need_v)) and pcall(function() b.Index = vi + k - 1 end) then n = n + 1 end
+    end
+    if n > 0 then log("Musical Memory: %d button indexes put back in the full game's order (violet %d ...)", n, vi) end
+end
+function MM.plan_read(g)
+    local t = {}
+    local ok = pcall(function() g.RoundGamePlan:ForEach(function(_, e) t[#t + 1] = tonumber(e:get()) or 500 end) end)
+    return ok and t or nil
+end
+-- buttons a 500 may become: the colours the game has now, the symbols only from round 4 on (their buttons exist from the
+-- start but cannot be used before: such a pattern could not be won)
+function MM.choices(g, r)
+    local t, seen = {}, {}
+    for _, n in ipairs(r >= 4 and { "AvailableColors", "AvailableSymbols" } or { "AvailableColors" }) do
+        pcall(function() g[n]:ForEach(function(_, e)
+            local v = tonumber(e:get())
+            if v and v < 500 and not seen[v] then seen[v] = true; t[#t + 1] = v end
+        end) end)
+    end
+    -- (rest 12-18, live: AvailableColors is EMPTY in rounds 3 and 4. Round 3's 500s became colours of the 4 first buttons
+    -- (0-3) in every game by itself, so the leader filled nothing there and the lists differed: the follower's own pattern was
+    -- overwritten after it was shown = the "fast colours". Rounds 1-3: the 4 first buttons' colours.)
+    if #t == 0 and r < 4 then t = MM.cols() or { 0, 1, 2, 3 } end
+    -- (mm 12-22, LIVE with real hand presses: a pattern holds button INDEXES (the 4 first buttons 0-3, violet/orange/white 4-6, symbol buttons
+    -- 7-11); AvailableSymbols holds symbol NUMBERS 1-18. Round 4's 500s became 12 and 16 = no button has them: that step can never be pressed,
+    -- round 4 starts over and over until Bunzo kills everyone ("the same 6-long pattern again and again", user's log 12-20 22:07). The game
+    -- itself makes a round-4 500 a symbol button (live without the mod: 7,10,11,8) and raises it at its step: the symbol buttons' indexes.
+    -- Round 5 (only shown, the win button ends it) got 100 such numbers too, 12-18 = no button: the same indexes there.)
+    if r >= 4 then
+        t, seen = {}, {}
+        pcall(function() g.SymbolButtons:ForEach(function(_, e)
+            local b = e:get()
+            local v = valid(b) and tonumber(b.Index)
+            if v and v >= 7 and v < 500 and not seen[v] then seen[v] = true; t[#t + 1] = v end
+        end) end)
+        if #t == 0 then t = { 0, 1, 2, 3 } end                  -- (indexes not set yet: the 4 first buttons, always up)
+    end
+    return t
+end
+-- The 4 first buttons get their colours at random in EVERY game (SetColor from the controller's setup, live 12-18: game A
+-- 2,3,1,0 / game B 0,1,2,3 at the same moment): the same pattern lit other places. The leader's colours are shared and
+-- set here with the button's own SetColor(colour) (1 parameter, verified live).
+MM.ORIG = { "StandupSimonButton5", "StandupSimonButton6", "StandupSimonButton7", "StandupSimonButton8" }
+function MM.btn(n)
+    local pre = MM.path and MM.path:match("^(.*PersistentLevel%.)")
+    local o = pre and try(StaticFindObject, pre .. n)
+    return valid(o) and o or nil
+end
+function MM.cols()
+    local t = {}
+    for k, n in ipairs(MM.ORIG) do
+        local b = MM.btn(n)
+        local v = b and tonumber(try(function() return b.CurrentButtonColor end))
+        if not v then return nil end
+        t[k] = v
+    end
+    return t
+end
+-- molding 12-18 (4 players, user's log 16:01-16:03): the list of a round came from "the lowest id who plays this round". A player
+-- with a lower id who came into the round LATER made his own list and everybody else took it in the middle of the round: other
+-- button colours ("button colours of sleep taken" during round 1), another pattern on the next try ("colour plan of sleep taken
+-- (round 2)" 20 s into round 2), different colours per player, many dropped hits. Now a round's list is STICKY: the first one made
+-- in the team is used by everybody (everybody sends it on, with its age and its maker); made at the same time (1 s) = lower id.
+-- A retry of the round uses the same list again (MM.mem), so the pattern does not change between tries.
+-- (review 12-19, 3+ players: relayed old copies of the maker's list kept each other alive - P2 and P3 never got his newer one.
+-- One owner per round: while the maker himself is heard only he sends; the others pass the list on only when he is silent, and a
+-- copy with a lower version never replaces a newer one. Lists made within 3 s of each other count as made at once.)
+MM.SAME = 3
+MM.est, MM.mem = {}, {}
+function MM.set_vals(E, vals)                            -- the maker's own list: a change is a new version
+    local k = table.concat(vals, ",")
+    if E.key ~= k then E.key, E.v = k, (E.v or 0) + 1 end
+    E.vals = vals
+end
+function MM.pick(kind, r, t)
+    local E = MM.est[kind]
+    local best = E and E.r == r and { at = E.at, id = E.id } or nil
+    for _, q in pairs(MM.peers) do
+        local s = q[kind]
+        if s and s.r == r and t - s.t < 5 and (not best or s.at < best.at - MM.SAME or (math.abs(s.at - best.at) <= MM.SAME and s.id < best.id)) then
+            best = { at = s.at, id = s.id, vals = s.vals, v = s.v }
+        end
+    end
+    return best
+end
+function MM.source(kind, r, t)                            -- -> E (the list we use this round), adopted = true when it changed to a friend's
+    local E = MM.est[kind]
+    if E and E.r ~= r then E = nil end
+    local B = MM.pick(kind, r, t)
+    if B and B.vals then
+        E = { r = r, at = B.at, id = B.id, vals = B.vals, v = B.v }
+        MM.est[kind] = E
+        return E, true
+    end
+    if E and E.id ~= (Net.myid or 0) then                -- (the maker's newer copy, from anyone who sends it on)
+        for _, q in pairs(MM.peers) do
+            local s = q[kind]
+            if s and s.r == r and s.id == E.id and t - s.t < 5 and (s.v or 0) > (E.v or 0) then E.vals, E.v = s.vals, s.v end
+        end
+    end
+    if not E then E = { r = r, at = t, id = Net.myid or 0 }; MM.est[kind] = E end
+    return E, false
+end
+function MM.send_est(kind, E, t)                         -- the maker sends the round's list (when changed, else every 2 s)
+    if not (E and E.vals and Coop.active()) then return end
+    if E.id ~= (Net.myid or 0) then                      -- (the others only while he is not heard)
+        local m = MM.peers[E.id]
+        local s = m and m[kind]
+        if s and s.r == E.r and s.id == E.id and t - s.t < 4 then return end
+    end
+    local key = E.r .. " " .. table.concat(E.vals, ",")
+    local sk, ak = kind .. "_sent", kind .. "_at"
+    if key ~= MM[sk] or t - (MM[ak] or -100) > 2 then
+        MM[sk], MM[ak] = key, t
+        Coop.send_event("mm", ("%s %s %.1f %d %d"):format(kind, key, math.max(0, t - E.at), E.id, E.v or 0))
+    end
+end
+function MM.cols_ok(v)                                   -- 4 different colours (before the setup all are 0)
+    if not v or #v ~= #MM.ORIG then return false end
+    local seen = {}
+    for _, x in ipairs(v) do if seen[x] then return false end; seen[x] = true end
+    return true
+end
+function MM.cols_tick(c, t)
+    local mine = MM.cols()
+    if not mine then return end
+    -- (mm 12-21, user 22:06 + live: every reload of the maker's game gave his buttons new random colours = a new list, and the friends' buttons
+    -- swapped colours in the middle of their round (blue became red). The team list is made ONCE (round 0 = for the whole game) and
+    -- never changes: the maker's own game, after a reload, gets the team colours back like everybody else)
+    -- (mm 12-22, M1 "ALL pads red, every colour RED", sleep's log 16:50-17:10 + LIVE: before the controller's setup (start line / checkpoint 8
+    -- load) all 4 buttons are colour 0 = RED. The list was made at the first check near the room = before the setup = 0,0,0,0, and every game
+    -- set its buttons to it after its setup ("3 set"), also after every reload. Now a list is only made from colours that differ (= after our
+    -- setup) and our buttons are only set once our own setup has run - else the setup re-colours them afterwards.)
+    local ready = MM.cols_ok(mine)
+    if not ready and not (MM.est.c and MM.est.c.vals) and not MM.pick("c", 0, t) then return end
+    local E, adopted = MM.source("c", 0, t)
+    if E.id == (Net.myid or 0) and not E.vals then
+        if not ready then MM.est.c = nil; return end
+        E.at = t; MM.set_vals(E, mine)                                           -- our game made them
+        log("Musical Memory: button colours %s made here", table.concat(mine, ","))
+    end
+    MM.send_est("c", E, t)
+    local want = E.vals
+    if not want or not ready then return end
+    local same = #want == #mine
+    for k = 1, #mine do if want[k] ~= mine[k] then same = false end end
+    if same or t - (MM.cols_set or -100) < 1 then return end
+    -- (molding 12-20, bug 8, LIVE: a pattern holds button numbers (Index), the board shows the colour that button has at that moment. Colours
+    -- changed AFTER the board had shown them = YELLOW on the board, another button yellow: the right colour counted as wrong at once.
+    -- So: never in the middle of an input, and a pattern already on the board is shown again with the new colours)
+    if #c.pat > 0 and c.idx > 0 then return end
+    MM.cols_set = t
+    local L = E.id
+    P.late(function()
+        local n = 0
+        for k, nm in ipairs(MM.ORIG) do
+            local b = MM.btn(nm)
+            if b and want[k] and tonumber(try(function() return b.CurrentButtonColor end)) ~= want[k] then
+                if pcall(function() b:SetColor(want[k]) end) then n = n + 1 end
+            end
+        end
+        if n > 0 then
+            local g = MM.ctrl()
+            local c2 = g and MM.read(g)
+            if c2 and not c2.won and #c2.pat > 0 and c2.idx == 0 then MM.redisp = #c2.pat end
+            log("Musical Memory: button colours of %s taken (%d set)%s", pname(L), n, MM.redisp and " - pattern shown again" or "")
+        end
+    end, "mm colours")
+end
+function MM.plan_tick(g, c, t)
+    if c.r < 0 then return end
+    local plan = MM.plan_read(g)
+    if not plan or #plan == 0 then return end
+    local E = MM.source("g", c.r, t)
+    local mem = MM.mem[c.r] or {}
+    MM.mem[c.r] = mem
+    local n, ch = 0, nil
+    for k = 1, #plan do
+        local v = E.id ~= (Net.myid or 0) and E.vals and E.vals[k] or nil
+        if v == 500 then v = nil end
+        -- our own list (or the maker's still has a 500 there): what we used before in this round, else a new choice
+        if v == nil and plan[k] == 500 then
+            v = mem[k]
+            if v == nil then
+                ch = ch or MM.choices(g, c.r)
+                if #ch > 0 then v = ch[math.random(#ch)] end
+            end
+        end
+        if v ~= nil and v ~= plan[k] and pcall(function() g.RoundGamePlan[k] = v end) then plan[k] = v; n = n + 1 end
+        if plan[k] ~= 500 then mem[k] = plan[k] end
+    end
+    if n > 0 and E.id ~= (Net.myid or 0) then log("Musical Memory: colour plan of %s taken (round %d, %d entries)", pname(E.id), c.r, n) end
+    if E.id == (Net.myid or 0) then MM.set_vals(E, plan) end
+    MM.send_est("g", E, t)
+end
+-- (first 12-23, item 24) the tutorial for somebody who comes in while the others already play. Read from the blueprint: the start line runs
+-- StartSequence (film, then MovieFinished -> Mommy talks -> OnSimonInstructionsFinished -> round 1) and OnGameStart; a respawn in the room runs
+-- RespawnAtRound(round) = Mommy idle, buttons set up, entrance shut, blocker, first pattern - all without the tutorial. So: while a friend is
+-- in a round, the start line is switched off here and the player who steps over it gets the game's own RespawnAtRound of the friends' round.
+-- Who is still in the film / speech when the friends' round begins goes the same way; film -> speech together. All others: untouched.
+-- Only for a player who is in the room himself (OnGameStart hides the Molding Room, world.md G4). wire "mm": "t <step>" (1 film, 2 speech)
+function MM.friends(t)                                       -- furthest round of a friend who plays now, furthest tutorial step
+    local r, st = 0, 0
+    for id, q in pairs(MM.peers) do
+        if Net.players[id] then
+            if t - (q.t or -100) < 8 and (q.r or 0) > r then r = q.r end
+            if t - (q.st_at or -100) < 3 and (q.st or 0) > st then st = q.st end
+        end
+    end
+    return r, st
+end
+function MM.go(r)                                            -- (late queue only)
+    local g = MM.ctrl()
+    if not g or (tonumber(g.CurrentRound) or 0) > 0 or g.GameWon == true then return end
+    local ran = g.WantsToStartSequence == true               -- (the start line did its part already)
+    if g["Playing Introduction Movie"] == true then
+        g["Playing Introduction Movie"] = false
+        for _, k in ipairs({ "MediaPlayer", "MediaPlayer Screen1", "MediaPlayer Screen2", "MediaPlayer Screen3" }) do pcall(function() g[k]:Close() end) end
+        pcall(function() g.ColorFlashDynamicMaterialInst:SetScalarParameterValue(FName("MovieSwitchAlpha"), 0.0) end)
+    end
+    local m = g.MommySimonInstructions
+    if valid(m) then pcall(function()
+        local list = m:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.AudioComponent"))
+        for i = 1, #list do local c = list[i]:get(); if c:IsValid() and c:IsPlaying() then c:Stop() end end
+        -- (LIVE: "idle" alone does not stop her talking animation - its end ran OnSimonInstructionsFinished 20 s later in the middle of the
+        -- game: Bunzo down, everything back to round 1. A new animation instance knows nothing of the talk; BeginPlay hooks her up to it again)
+        if m.HasBegunInstructions == true then
+            local b, o = m.Body, m.OriginalBodyPosition
+            local x, y, z = o.X, o.Y, o.Z
+            local ac = b:GetAnimInstance():GetClass()
+            b:SetAnimClass(nil); b:SetAnimClass(ac)          -- (the same class alone keeps the old instance)
+            m:ReceiveBeginPlay()
+            m.OriginalBodyPosition = { X = x, Y = y, Z = z }
+        end
+    end) end
+    -- (as at the end of the speech: Bunzo, lowered for the show, goes up again, 2 s fast - else he hung low and killed after 27 s, LIVE)
+    pcall(function() g.SimonDollInst.IntroLower = false; g.SimonDollInst.SuperSpeedyFast = true end)
+    MM.doll_at = now() + 2
+    g.StartingLineAlreadyTriggered, g.WantsToStartSequence, g.FromCheckpoint = true, true, true
+    if not ran then pcall(function() g.OnGameStart_ActivationHandler:RunAll() end); pcall(function() g:UpdateRoundText() end) end
+    local ok = pcall(function() g:RespawnAtRound(r) end)
+    pcall(function() g["Create New Checkpoint"](g, r) end)
+    log("Musical Memory: the others play round %d already - in without the tutorial (%s)", r, tostring(ok))
+end
+function MM.intro(g, c, t, me)
+    if MM.doll_at and t > MM.doll_at then MM.doll_at = nil; pcall(function() g.SimonDollInst.SuperSpeedyFast = false end) end
+    if c.r > 0 or c.won or t - (MM.go_at or -100) < 5 then MM.arm = nil; return end
+    local r, far = MM.friends(t)
+    local trig = g.StartingLineAlreadyTriggered == true
+    local inside = me.X < -4150 and me.X > -5300 and math.abs(me.Y) < 1000 and me.Z < 200 and me.Z > -1000
+    if not trig or MM.arm then
+        if r > 0 and not trig then g.StartingLineAlreadyTriggered = true; MM.arm = true
+        elseif r == 0 and MM.arm then                        -- (the friends' game is over: the normal start again)
+            MM.arm = nil
+            g.StartingLineAlreadyTriggered = inside
+            if inside then P.late(function()
+                local g2 = MM.ctrl()
+                if g2 then pcall(function() g2:StartSequence(); g2:UpdateRoundText(); g2.OnGameStart_ActivationHandler:RunAll() end) end
+            end, "mm start") end
+        elseif r > 0 and inside then MM.arm, MM.go_at = nil, t; P.late(function() MM.go(r) end, "mm in") end
+        return
+    end
+    local step = try(function() return g.MommySimonInstructions.HasBegunInstructions end) == true and 2 or 1
+    if inside and t - (MM.st_at or -100) > 1 then MM.st_at = t; Coop.send_event("mm", "t " .. step) end
+    if r > 0 and inside then MM.go_at = t; P.late(function() MM.go(r) end, "mm in")
+    elseif step == 1 and far == 2 and g["Playing Introduction Movie"] == true and t - (MM.cut_at or -100) > 5 then
+        MM.cut_at = t
+        P.late(function()
+            local g2 = MM.ctrl()
+            if not g2 then return end
+            pcall(function() g2.MediaPlayer:Close() end)
+            log("Musical Memory: the others are at Mommy's speech - our film ended (%s)", tostring(pcall(function() g2:MovieFinished() end)))
+        end, "mm film")
+    end
+end
+-- (first 12-23, bug 25, LIVE by walking) the bridge into the room (Entrance2, SimonWalkway_C) sinks 3.4 m when OUR player steps over the start
+-- line ("Move to(true)" = MoveToTarget, its tick moves it, 100 / s): only in his game. Now it is the same in every game: it goes down when a
+-- game runs and nobody is on it or on his way to it, and comes back up while somebody still wants in (late / F6 to the hall). Worked out from
+-- the players' places everybody knows, so all games do it at the same moment and nobody stands on it when it goes.
+-- (first 12-23, LIVE 3 windows) After the won game Mommy hands down the train code; only when it is taken (her "CodeHasBeenPickedUp") the bridge comes up again
+-- and the barrier goes down. Who did not take it himself needs that event from his friend; if it is missed (not hooked there, reload, late) he is locked
+-- in for good. The code is gone here and she still holds her hand down = it was taken
+function MM.code_taken(g, t)
+    if not MM.won_at then MM.won_at = t end
+    if t - MM.won_at < 6 or t - (MM.code_at or -10) < 2 then return end
+    MM.code_at = t
+    local pre = (fullpath(g) or ""):match("^(.*PersistentLevel%.)") or "?"
+    if valid(StaticFindObject(pre .. "BP_Generic3DItemPickup_2")) then MM.code_no = nil; return end
+    local m = StaticFindObject(pre .. "BP_Mommy_SimonInstructions_2")
+    local h = valid(m) and m.HandAnimBP
+    if not valid(h) or h.DoLeaveSimon == true then MM.code_no = nil; return end
+    MM.code_no = (MM.code_no or 0) + 1
+    if MM.code_no < 2 then return end                      -- (the event itself may just be on its way)
+    MM.code_no = -5
+    P.late(function()
+        local m2 = StaticFindObject(pre .. "BP_Mommy_SimonInstructions_2")
+        if valid(m2) then log("Musical Memory: the code is taken - Mommy leaves here too, the way out opens (%s)", tostring(pcall(function() m2["CodeHasBeenPickedUp"](m2) end))) end
+    end, "code")
+end
+function MM.on_way(x, y, z) return x and x > -4150 and x < -1500 and math.abs(y) < 500 and z > -800 and z < 0 end
+function MM.walkway(g, c, me, t)
+    if c.won then return end                                 -- (the end of the game brings it back itself; its fall: P.Mech SimonWalkway_C)
+    local e = g.Entrance
+    if not valid(e) then return end
+    local r, far = MM.friends(t)
+    local runs = (g.StartingLineAlreadyTriggered == true and not MM.arm) or r > 0 or far > 0
+    local way = MM.on_way(me.X, me.Y, me.Z)
+    for id, pl in pairs(Net.players) do
+        if way then break end
+        if id < 900 and t - (pl.state_time or t) < 5 then
+            local x, y, z, fl = tostring(pl.state or ""):match("^(%S+) (%S+) (%S+) %S+ %S+ (%d+)")
+            way = (tonumber(fl) or 0) & 16 == 0 and MM.on_way(tonumber(x), tonumber(y), tonumber(z))      -- (16 = dead)
+        end
+    end
+    local down = runs and not way
+    if e.MoveToTarget ~= down then
+        e.MoveToTarget = down
+        log("Musical Memory: bridge %s", down and "down (everybody is in)" or "up (somebody still comes)")
+    end
+end
+function MM.tick()
+    if P.CHAPTER ~= 2 or not ENABLE_MINIGAMES then return end
+    local t = now()
+    if t - MM.t < 0.05 then return end                 -- ~20 checks per second
+    MM.t = t
+    MM.cache = nil
+    local g = MM.ctrl()
+    if not g then MM.guards = {}; return end
+    MM.unguard(g)
+    local pw = Game.pawn
+    local me = valid(pw) and try(function() return pw:K2_GetActorLocation() end)
+    local at = try(function() return g:K2_GetActorLocation() end)
+    if not (me and at) or (me.X - at.X) ^ 2 + (me.Y - at.Y) ^ 2 > MM.NEAR * MM.NEAR then return end
+    local c = MM.read(g)
+    if c and c.won then pcall(MM.win_stop, g); if not Game.dead then pcall(MM.code_taken, g, t) end else MM.won_at = nil end
+    if c and Coop.active() and t - (MM.way_at or -100) > 0.25 then MM.way_at = t; pcall(MM.walkway, g, c, me, t) end
+    if not c or c.won then return end
+    MM.cache = c
+    if Coop.active() and not Game.dead and not P.quiet() then
+        local ok, err = pcall(MM.intro, g, c, t, me)
+        if not ok and not MM.told then MM.told = true; log("Musical Memory intro: %s", tostring(err)) end
+    end
+    do  -- the plan is needed BEFORE the first colour, so also while the pattern is still empty
+        pcall(MM.cols_tick, c, t)
+        pcall(MM.plan_tick, g, c, t)
+        if c.r >= 2 then pcall(MM.idx_fix, g, c) end
+    end
+    if #c.pat == 0 then return end
+    -- follow the leader's pattern: the player with the lowest id (below ours) who plays the same round, heard
+    -- from within 3 s (chosen every check: a leader in another round or gone is never followed)
+    local L
+    for id, q in pairs(MM.peers) do
+        if Net.myid and id < Net.myid and t - q.t < 3 and q.r == c.r and q.pat and (not L or id < L.id) then
+            L = { id = id, r = q.r, pat = q.pat, need = q.need, t = q.t }
+        end
+    end
+    -- (molding 12-18: the maker of this round's list leads the pattern too, whatever his id, while he plays this round)
+    local E = MM.est.g
+    local q = E and E.r == c.r and E.id ~= Net.myid and MM.peers[E.id]
+    if q and t - q.t < 3 and q.r == c.r and q.pat then L = { id = E.id, r = q.r, pat = q.pat, need = q.need, t = q.t }
+    elseif E and E.r == c.r and E.id == Net.myid then L = nil end
+    -- (mm 12-21, user's log 22:05-22:06 + live: the leader died, his game started the round over (1 long, 6 needed) and the friend who
+    -- had got further was pulled BACK to it; a late arrival who leads by id did the same to the others = two games fighting. Progress
+    -- only forward: a game further on in this round (fewer patterns needed) leads; a leader who is behind is not followed)
+    local A
+    for id, p in pairs(MM.peers) do
+        if t - p.t < 3 and p.r == c.r and p.pat and #p.pat > 0 and p.need and p.need < c.need and (not A or p.need < A.need) then
+            A = { id = id, r = p.r, pat = p.pat, need = p.need, t = p.t }
+        end
+    end
+    if A then L = A elseif L and L.need and L.need > c.need then L = nil end
+    local same_len = L and L.pat and t - L.t < 20 and L.r == c.r and #L.pat == #c.pat
+    -- same round, but a pattern of another length for 3 s (the games got out of step): take the leader's whole
+    -- pattern and count while nobody is in the middle of it (TArray Empty + append work from Lua - tested)
+    if L and L.pat and #L.pat > 0 and t - L.t < 20 and L.r == c.r and not same_len and c.idx == 0 and not c.lock then
+        MM.mis_at = MM.mis_at or t
+        if t - MM.mis_at > 3 then
+            MM.mis_at = nil
+            local ok = pcall(function()
+                local a = g.CurrentTargetPattern
+                a:Empty()
+                for k = 1, #L.pat do a[k] = L.pat[k] end
+                if L.need then g.CurrentPatternsNeededToProceed = L.need end
+            end)
+            log("Musical Memory: whole pattern of %s taken (%d long, %s more needed)%s", pname(L.id), #L.pat, tostring(L.need), ok and "" or " FAILED")
+            if ok then MM.redisp = #L.pat end
+            return
+        end
+    else
+        MM.mis_at = nil
+    end
+    if same_len and L.need and L.need ~= c.need then
+        pcall(function() g.CurrentPatternsNeededToProceed = L.need end)
+        log("Musical Memory: patterns still needed %d -> %d (as %s)", c.need, L.need, pname(L.id))
+        c.need = L.need
+    end
+    if same_len then
+        local first
+        for k = 1, #c.pat do if c.pat[k] ~= L.pat[k] then first = first or k end end
+        if first then
+            local ok = pcall(function() for k = first, #c.pat do if c.pat[k] ~= L.pat[k] then g.CurrentTargetPattern[k] = L.pat[k] end end end)
+            -- already shown (or the display is over): show it again once the display is idle
+            if ok and (not c.lock or c.disp >= first) then MM.redisp = #c.pat end
+            log("Musical Memory: pattern of %s taken (%d long, from #%d)%s", pname(L.id), #c.pat, first, ok and "" or " FAILED")
+            for k = first, #c.pat do c.pat[k] = L.pat[k] end
+        end
+    end
+    -- (showing the pattern again starts the player's input over: only while nobody has hit a button yet - a
+    -- live test lost a hit that way - and only for the pattern it was meant for)
+    if MM.redisp and (MM.redisp ~= #c.pat or c.idx > 0) then MM.redisp = false end
+    if MM.redisp and not c.lock then
+        MM.redisp = false
+        MG.applying = true
+        pcall(function() g.DisplayPatternProgress = 0; g:DisplayPatternToPlayer() end)
+        MG.applying = false
+    elseif not MM.redisp then
+        pcall(MM.catch_up, g, c, t)
+        if not MM.cache then return end                -- (a catch-up hit changed the state: next check)
+    end
+    -- send our state when it changed, and every 2 s while we play (the followers' "leader is still playing" sign)
+    local key = ("%d %d %d %s"):format(c.r, c.idx, c.need, table.concat(c.pat, ","))
+    if (key ~= MM.sent or t - (MM.sent_at or -100) > 2) and Coop.active() then
+        MM.sent, MM.sent_at = key, t
+        Coop.send_event("mm", "p " .. key)
+    end
+end
+table.insert(Handlers.unload, function() MM.path, MM.cache, MM.redisp, MM.guards = nil, nil, false, {}; MM.arm, MM.go_at, MM.cut_at, MM.doll_at = nil, nil, nil, nil end)
+table.insert(P.NewGameReset, function() MM.est, MM.mem = {}, {} end)
+
+------------------------------------------------------------------ Wack-A-Wuggy played together (1.9.6)
+-- Before, only the hit counter was shared: every game put its own random Huggys into its own holes. A Huggy nobody hits
+-- attacks 21 s after it came out, so players were killed by Huggys their friends did not have ("no monsters there").
+-- Now one player's game leads (lowest id; the next one takes over when he dies, leaves or wins):
+--  * his Huggys come out of the same holes for everyone; a follower's own random ones are put back at once
+--    (the follower's spawn loop keeps running, so it can take over without a gap)
+--  * a hit by anyone removes that Huggy everywhere and counts once for all; the counter only goes up (highest wins)
+--  * whoever comes into a running game (respawn, late) gets the leader's Huggys at once, during Mommy's introduction too
+--  * a Huggy nobody hits gets everyone in the game (same Huggy, same time) and everyone starts again together;
+--    once one player has won, the game is won for all, also for those who come later
+-- Everything is read by polling (20 x per second, only while the room is loaded); no hooks.
+-- wire "ww": "s <phase> <leads 0/1> <hits> <id,id,...|->"   "h <id> <hits after it>"   "w"
+do
+-- (final 12-18, measured live: StaticFindObject of a path whose area is NOT loaded costs ~4.3 ms per call - WW / PJ / KM looked up
+-- their objects 5 times a second all through Chapter 2 = ~0.35 ms/frame and a 4 ms hitch every 0.2 s. A miss is now remembered until
+-- the next area change (P.LevelGen) or 5 s.)
+P.MissObj = {}
+function P.find_cached(pth)
+    local m, gen = P.MissObj[pth], P.LevelGen or 0
+    if m and m.gen == gen and now() - m.t < 5 then return nil end
+    local o = try(StaticFindObject, pth)
+    if valid(o) then P.MissObj[pth] = nil; return o end
+    P.MissObj[pth] = { gen = gen, t = now() }
+    return nil
+end
+local WW = { P = "/Game/Levels/Chapter2/Main_Level_Streaming/Wack-A-Huggy.Wack-A-Huggy:PersistentLevel.",
+    IDS = { "38", "39_13", "40_15", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59" },
+    peers = {}, up = {}, off = {}, t = -100, seen_at = -100, ph = 0, ph_at = -100, hits = 0, lead = false, sent = "", sent_at = -100 }
+P.WW = WW
+function WW.obj(n) return P.find_cached(WW.P .. n) end
+function WW.call(o, fn) return pcall(function() o[fn](o) end) end
+-- (fix 12-18: Huggy Appear / Reset / hit and "Add Hit" start motion + sound: never from the tick or a net message - late queue,
+-- object looked up again there)
+function WW.later(n, fn) P.late(function() local o = WW.obj(n); if o then WW.call(o, fn) end end, "ww") end
+function WW.down(id, t) WW.up[id], WW.off[id] = nil, t end
+function WW.clear() WW.up, WW.off, WW.ph, WW.hits, WW.lead, WW.begun, WW.low_at, WW.seen_at = {}, {}, 0, 0, false, nil, nil, -100
+    WW.step, WW.wait, WW.muted, WW.held, WW.here = 0, nil, nil, nil, false
+end
+-- a hit of a friend (or a missed one): the Huggy's own "hand attached" event removes it and counts the hit
+WW.HIT = "BndEvt__WAM_HuggySpawnPoint_ExtendoGrab_Component_K2Node_ComponentBoundEvent_0_On Attached__DelegateSignature"
+function WW.set_hits(g, n)                                 -- raise the counter to n (Add Hit does the zone / win checks)
+    P.late(function()
+        local g2 = WW.obj("Whack-A-Mole_Controller_2")
+        if not g2 or (tonumber(try(function() return g2.Whacks end)) or 0) >= n then return end
+        pcall(function() g2.Whacks = n - 1 end)
+        WW.call(g2, "Add Hit")
+        WW.hits = tonumber(try(function() return g2.Whacks end)) or WW.hits
+    end, "ww hits")
+end
+function WW.leader(t, any)                                 -- id of the leading friend, nil = we lead (any: any running friend)
+    local best, claim
+    for id, q in pairs(WW.peers) do
+        local pl = Net.players[id]
+        if not pl then WW.peers[id] = nil
+        elseif q.ph == 2 and t - q.t < 3 then
+            if not best or id < best then best = id end
+            if q.lead and (not claim or id < claim) then claim = id end
+        end
+    end
+    if any then return claim or best end
+    if WW.lead then return claim and Net.myid and claim < Net.myid and claim or nil end
+    if claim then return claim end
+    if best and Net.myid and best < Net.myid then return best end
+    return nil
+end
+-- (first 12-23, item 24, order seen live: walking in = TV video (45 s); its end saves checkpoint 17 and runs the controller's
+-- ElectricalInterface = Mommy's Start Intro (voice ~17 s, then by a Delay: Finished -> the controller's OnAudioFinished -> 2 s later Begin
+-- Game). A respawn at 17 starts with Start Intro.) Whoever came in later had to sit through all of it while the others were playing. Now
+-- everybody tells his step and who is behind goes to the friends' step: 1 video, 2 speech (with its seconds), 3 speech over, 4 game.
+-- Her Delay cannot be stopped once it runs (a 2nd Begin Game would follow), so while friends are at 2 or further her Start Intro does not run
+-- here at all (the controller's "Mommy Dialogue" is empty until our game starts); the friends' speech is heard from their second on, and
+-- OnAudioFinished is run here when they play. Who is there from the start is at the same step = the whole introduction. wire "i <step> <s>"
+WW.CUE = "/Game/Assets/Characters/Mommy_LongLegs/Anim/CH2_WhackAHuggy/Mommy_Enter_Whack-a-Wuggy_Cue.Mommy_Enter_Whack-a-Wuggy_Cue"
+function WW.voice()                                        -- Mommy's voice in our own introduction, while it plays
+    local m = WW.obj("BP_Mommy_WhackAHuggyDialogue_2")
+    if not m then return nil end
+    local list = m:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.AudioComponent"))
+    for i = 1, #list do
+        local c = list[i]:get()
+        if c:IsValid() and c:IsPlaying() and c.Sound:IsValid() and c.Sound:GetFName():ToString():find("Mommy_Enter", 1, true) then return c end
+    end
+end
+function WW.mute(g, on)                                    -- her own Start Intro off / on again
+    if not on and not WW.muted then return end
+    local has = valid(try(function() return g["Mommy Dialogue"] end))      -- (read again each time: a reload brings a new controller)
+    if on then
+        if has then pcall(function() g["Mommy Dialogue"] = nil end); WW.muted = true end
+        return
+    end
+    local m = WW.obj("BP_Mommy_WhackAHuggyDialogue_2")
+    if has or (m and pcall(function() g["Mommy Dialogue"] = m end)) then WW.muted = nil end
+end
+-- our game (re)starts at checkpoint 16 / 17 (from the "Load Checkpoint" hook: the level starts her speech right after it, in the same
+-- frame). A friend was playing a moment ago: held back until we know what they do now
+function WW.spawned(cp)
+    if cp ~= 16 and cp ~= 17 or not ENABLE_MINIGAMES or not Coop.active() then return end
+    local t, any = now(), false
+    for id, q in pairs(WW.peers) do
+        if Net.players[id] and t - q.t < 60 and (q.ph == 1 or q.ph == 2 or (q.step or 0) >= 2) then any = true end
+    end
+    local g = any and try(StaticFindObject, WW.P .. "Whack-A-Mole_Controller_2")
+    if not valid(g) then return end
+    WW.mute(g, true)
+    if WW.muted then WW.held = t end
+end
+function WW.inside()                                       -- (G4 of world: the start hides HUB, MemoryRoom...: only for a player who is in the room)
+    local pw = Game.pawn
+    local l = valid(pw) and try(function() return pw:K2_GetActorLocation() end)
+    return l ~= nil and l ~= false and (l.X - 4910) ^ 2 + (l.Y + 8) ^ 2 < 2500 ^ 2 and l.Z < 0 and l.Z > -1200 and l.X > 4000
+end
+function WW.intro(g, t)
+    if WW.ph ~= 0 then WW.step = 4; WW.mute(g, false); return end
+    local far, sec = 0, 0
+    for id, q in pairs(WW.peers) do
+        if Net.players[id] and t - q.t < 3 then
+            local st = (q.ph == 1 or q.ph == 2) and 4 or q.step or 0
+            if st > far then far, sec = st, (q.sec or 0) + t - q.t end
+        end
+    end
+    if WW.team_won then far, sec = 4, 0 end                  -- (won by the team already: nothing to explain any more)
+    local my = WW.step or 0
+    if not WW.wait then
+        if my < 2 then
+            local ok, v = pcall(WW.voice)
+            if ok and v then my, WW.step_at = 2, t
+            elseif my == 0 and try(function() return WW.obj("TV_LoreBP2")["Has Been Activated"] end) == true then my, WW.step_at = 1, t end
+        elseif my == 2 and t - WW.step_at > 17 then my = 3 end
+        WW.step = my
+        if my >= 2 then WW.mute(g, false); return end      -- (our own speech runs: it ends by itself)
+        if WW.held then                                     -- (see WW.spawned: her speech is due here)
+            if t - WW.held < 2.5 then return end            -- (the friends' news first)
+            if far < 2 or (far == 2 and sec < 4) then       -- (just begun there: our own speech, all of it)
+                WW.held = nil; WW.mute(g, false)
+                P.late(function()
+                    local g2 = WW.obj("Whack-A-Mole_Controller_2")
+                    if g2 then log("Wack-A-Wuggy: nobody plays there now - Mommy's speech as usual (%s)", tostring(pcall(function() g2["ElectricalInterface"](g2, false) end))) end
+                end, "ww speech start")
+                return
+            end
+        end
+        WW.mute(g, far >= 2)
+        if far < 2 then return end
+        if not WW.inside() then return end
+        -- the friends are past the video: ours ends / a respawn at 17 where her speech would start now
+        if my == 1 then
+            P.late(function()
+                local a = WW.obj("TV_LoreBP2")
+                if not a then return end
+                pcall(function() a.MediaPlayer:Close() end)
+                log("Wack-A-Wuggy: the others are further - our TV introduction ended (%s)", tostring(WW.call(a, "On Finished Video")))
+            end, "ww video")
+        elseif not WW.held then return end
+        WW.held = nil
+        WW.wait, WW.step = t, 2
+        WW.step_at = t - (far == 2 and sec or 0)
+        if far == 2 and sec < 14 then
+            P.late(function()
+                local m, cue = WW.obj("BP_Mommy_WhackAHuggyDialogue_2"), try(StaticFindObject, WW.CUE)
+                local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
+                if not (m and valid(cue) and valid(Game.pawn)) then return end
+                local l = m:K2_GetActorLocation()
+                local ok = pcall(function() gs:PlaySoundAtLocation(Game.pawn, cue, { X = l.X, Y = l.Y, Z = l.Z }, ROT(0, 0, 0), 1.0, 1.0, sec, nil, nil, nil) end)
+                log("Wack-A-Wuggy: Mommy is talking already - heard here from second %.0f on (%s)", sec, tostring(ok))
+            end, "ww speech")
+        end
+        return
+    end
+    if not WW.inside() then return end
+    -- waiting for the friends' start (they play / nobody is there any more: our game starts)
+    if (far >= 2 and far < 4 and t - WW.wait < 25) or t - WW.wait < 0.5 then return end
+    WW.wait, WW.step = nil, 3
+    WW.step_at = t
+    P.late(function()
+        local g2 = WW.obj("Whack-A-Mole_Controller_2")
+        if g2 and try(function() return g2["Game Active"] end) ~= true then
+            log("Wack-A-Wuggy: the others are playing already - our game starts without the speech (%s)", tostring(WW.call(g2, "OnAudioFinished")))
+        end
+    end, "ww start")
+end
+function WW.tick()
+    if P.CHAPTER ~= 2 or not ENABLE_MINIGAMES then return end
+    local t = now()
+    if t - WW.t < 0.05 then return end
+    WW.t = t
+    if WW.ph == 0 and t - WW.seen_at < (WW.here and 0.3 or 1) then return end   -- (not loaded: once a second)
+    WW.seen_at = t
+    local g = WW.obj("Whack-A-Mole_Controller_2")
+    WW.here = g ~= nil
+    local ph = 0
+    if g and not Game.dead then
+        if try(function() return g["Won Game"] end) == true then ph = 3
+        elseif try(function() return g["Game Active"] end) == true then
+            -- (begun = this game put out a Huggy of its own or has hits; "Mommy Dialogue" is an actor, not a sound:
+            -- calling IsPlaying on it is an engine error that escapes pcall - it broke both test games)
+            ph = (WW.begun or (tonumber(try(function() return g.Whacks end)) or 0) > 0) and 2 or 1
+        end
+    end
+    if ph ~= WW.ph then
+        log("Wack-A-Wuggy: phase %d -> %d", WW.ph, ph)
+        if ph == 2 then
+            WW.hits = tonumber(try(function() return g.Whacks end)) or 0
+            WW.lead = false
+            WW.lead = WW.leader(t) == nil
+        elseif ph == 3 then
+            if not WW.team_won and Coop.active() then Coop.send_event("ww", "w") end
+            WW.team_won = true
+        end
+        if ph ~= 2 then WW.lead = false end
+        if ph == 0 or ph == 3 then WW.up, WW.off, WW.begun = {}, {}, nil end
+        WW.ph, WW.ph_at = ph, t
+    end
+    if not Coop.active() then return end
+    if g and not Game.dead then
+        local ok, err = pcall(WW.intro, g, t)
+        if not ok and not WW.told then WW.told = true; log("Wack-A-Wuggy intro: %s", tostring(err)) end
+        -- (a player who waits for the friends' start is no source himself: two of them waited for each other, seen live)
+        if ph == 0 and (WW.step or 0) > 0 and not WW.wait and t - (WW.istep_at or -100) > 1 then
+            WW.istep_at = t; Coop.send_event("ww", ("i %d %.1f"):format(WW.step, t - (WW.step_at or t)))
+        end
+    end
+    local L = ph == 2 and WW.leader(t) or nil
+    local Q = L and WW.peers[L]
+    -- (still in Mommy's introduction here: only follow - a running friend's Huggys come out here too)
+    if ph == 1 then L = WW.leader(t, true); Q = L and WW.peers[L] end
+    if ph == 1 or ph == 2 then
+        if ph == 2 and WW.lead ~= (L == nil) then WW.lead = L == nil; log("Wack-A-Wuggy: %s", L and (pname(L) .. " leads") or "we lead now") end
+        local hits = tonumber(try(function() return g.Whacks end)) or WW.hits
+        local gained = hits - WW.hits
+        WW.hits = hits
+        for _, id in ipairs(WW.IDS) do
+            local a = WW.obj("WAM_HuggySpawnPoint" .. id)
+            local on = a and try(function() return a["Activated?"] end) == true
+            if on and not WW.up[id] then
+                WW.begun = true                                            -- (only our own game puts one out unasked)
+                if Q and not Q.up[id] then WW.later("WAM_HuggySpawnPoint" .. id, "Reset Huggy")       -- our own random one: not this one
+                elseif ph == 2 or Q then WW.up[id] = t end
+            elseif a and not on and WW.up[id] then
+                WW.down(id, t)
+                if gained > 0 then
+                    gained = gained - 1
+                    Coop.send_event("ww", ("h %s %d"):format(id, hits - gained))
+                end
+            elseif on and Q and not Q.up[id] and t - WW.up[id] > 1.5 and t - (Q.gone[id] or -100) > 1.5 then
+                WW.later("WAM_HuggySpawnPoint" .. id, "Reset Huggy"); WW.down(id, t)                  -- gone for the leader (message lost)
+            elseif a and not on and Q and Q.up[id] and t - Q.up[id] < 15 and t - (WW.off[id] or -100) > 1.5 then
+                WW.later("WAM_HuggySpawnPoint" .. id, "Appear"); WW.up[id] = t
+            end
+        end
+        -- the highest counter of the team (a friend's hit on a Huggy that was not out here; joined later)
+        local top = (ph == 1 and not WW.team_won) and 0 or WW.team_won and (tonumber(try(function() return g["Whacks to Win"] end)) or 40) or 0
+        for _, q in pairs(WW.peers) do if q.ph == 2 and t - q.t < 3 and q.hits > top then top = q.hits end end
+        if top > WW.hits then
+            WW.low_at = WW.low_at or t
+            if t - WW.low_at > 1.5 then
+                WW.low_at = nil
+                log("Wack-A-Wuggy: hits %d -> %d (team)", WW.hits, top)
+                WW.set_hits(g, top)
+            end
+        else WW.low_at = nil end
+    end
+    if ph == 0 and WW.sent == "" then return end
+    local ids = {}
+    if ph == 2 then for _, id in ipairs(WW.IDS) do if WW.up[id] then ids[#ids + 1] = id end end end   -- (followers in the intro: none)
+    local key = ("s %d %d %d %s"):format(ph, WW.lead and 1 or 0, WW.hits, #ids > 0 and table.concat(ids, ",") or "-")
+    if key ~= WW.sent or t - WW.sent_at > 1 then
+        Coop.send_event("ww", key)
+        WW.sent, WW.sent_at = ph == 0 and "" or key, t
+    end
+end
+Coop.on("ww", function(from, rest)
+    if P.CHAPTER ~= 2 or #rest > 200 then return end
+    local t = now()
+    if rest == "w" then if not (P.old_progress and P.old_progress(from)) then WW.team_won = true end; return end
+    local step, sec = rest:match("^i ([0-4]) ([%d.]+)$")
+    if step then
+        local q = WW.peers[from] or { up = {}, gone = {}, hits = 0 }
+        WW.peers[from] = q
+        q.t, q.ph, q.step, q.sec, q.lead = t, 0, tonumber(step), tonumber(sec) or 0, false
+        return
+    end
+    local id, n = rest:match("^h ([%w_]+) (%d+)$")
+    if id then
+        n = tonumber(n)
+        local q = WW.peers[from]
+        if q then q.up[id], q.gone[id] = nil, t end
+        if WW.ph ~= 2 or P.quiet() then return end
+        local g, a = WW.obj("Whack-A-Mole_Controller_2"), WW.obj("WAM_HuggySpawnPoint" .. id)
+        if not (g and a) then return end
+        if WW.up[id] and try(function() return a["Activated?"] end) == true then
+            WW.down(id, t)
+            P.late(function()
+                local a2, g2 = WW.obj("WAM_HuggySpawnPoint" .. id), WW.obj("Whack-A-Mole_Controller_2")
+                if a2 then WW.call(a2, WW.HIT) end
+                if g2 then WW.hits = tonumber(try(function() return g2.Whacks end)) or WW.hits end   -- (not counted as our own hit)
+            end, "ww hit")
+        end
+        return
+    end
+    local ph, lead, hits, ids = rest:match("^s (%d) (%d) (%d+) (%S+)$")
+    if not ph then return end
+    local q = WW.peers[from] or { up = {}, gone = {} }
+    WW.peers[from] = q
+    q.t, q.ph, q.lead, q.hits, q.step = t, tonumber(ph), lead == "1", tonumber(hits), 0
+    if q.ph == 3 then WW.team_won = true end
+    local up = {}
+    for i in ids:gmatch("[%w_]+") do up[i] = q.up[i] or t end
+    for i in pairs(q.up) do if not up[i] then q.gone[i] = t end end
+    q.up = up
+end)
+table.insert(Handlers.unload, WW.clear)
+table.insert(Handlers.join, function(id) if P.CHAPTER == 2 and WW.team_won then Coop.send_to(id, "ww", "w") end end)
+table.insert(P.NewGameReset, function() WW.team_won = nil; WW.clear() end)
+end
+
+------------------------------------------------------------------ Statues: PJ Pug-a-Pillar (1.9.6)
+-- PJ's game (ToggleGameController_3 + StatuesCaterpillar_2) runs in every player's game against that player. Now:
+--  * a friend who stands in the room when one player's game starts is started too
+--  * light / dark phases follow the running player with the lowest id (timer taken over, the game switches itself)
+--  * one PJ: every game shows the PJ of the last player (the one furthest back in the room), see PJ.smooth
+--  * a real end: at checkpoint 24 or later the encounter is over for this player - if it runs there anyway (an old
+--    start event, F6 past it, a reload) it is locked again at once. The room stays loaded at checkpoint 24.
+-- wire "pj": "<running 0/1> <lights 0/1> <phase timer> <ticks left> <PJ progress>"
+do
+local PJ = { P = "/Game/Levels/Chapter2/Main_Level_Streaming/StatuesRoom.StatuesRoom:PersistentLevel.", peers = {},
+    t = -100, sent_at = -100, sent = "", run = false, CP_OVER = 24 }
+P.PJ = PJ
+function PJ.obj(n) return P.find_cached(PJ.P .. n) end
+function PJ.lock(g)
+    pcall(function() g.GameLock = true end)
+    local c = PJ.obj("StatuesCaterpillar_2")
+    if c then pcall(function() c.GameLock = true end) end
+end
+-- (world 12-21, bug 12 "why is it so dark after cp24", LIVE: a game locked in a dark phase stays dark - the controller only sets its
+-- lights while it runs (SetLights(float) every tick). So when PJ's game stops here and its lights are off: SetBlackoutState(false) +
+-- SetLights(1.0), the controller's own calls (params seen live by a hook))
+function PJ.lit(g)
+    PJ.lit_at = now()
+    if not (try(function() return g.BlackoutState end) == true or try(function() return g.LightsOn end) == false) then return end
+    P.late(function()
+        local g2 = PJ.obj("ToggleGameController_3")
+        if g2 then log("Statues: PJ's game stopped in the dark here - lights on again (%s)", tostring(pcall(function()
+            g2:SetBlackoutState(false); g2:SetLights(1.0); g2.LightsOn = true end))) end
+    end, "pj lights")
+end
+-- (games 12-22, G1 "we have different PJs", "he's so fast": the old PJ.smooth only slowed ours within 2500 and never acted - every game
+-- had its own PJ. Read from the blueprint (disassembled): MoveDoll adds DollSpeed x DollSpeedMultiplier x dt x CaterpillarAcceleration-
+-- AfterReveal to DollProgress, the multiplier is clamp(distance to OUR player / 200, 1, 30), so each PJ runs after its own player, at up
+-- to 600/s when he is far. Now one PJ: the PJ of the LAST running player (smallest Y - the game's own "passed" test compares Y too) is
+-- everyone's, on the same spline, carried on to this moment; never forward, so ours only goes back to it. Acceleration 0 = the game adds
+-- nothing on top while we follow (when we stop, ours speeds up over 5 s as in the game).)
+function PJ.spline()
+    local c = PJ.obj("StatuesCaterpillar_2")
+    return c and try(function() local sp = c.Spline; local o = sp and sp:IsValid() and sp:GetOwner()
+        return o and o:IsValid() and o:GetFName():ToString() end) or "-"
+end
+function PJ.smooth(t)
+    local q = PJ.run and PJ.slow and PJ.peers[PJ.slow]
+    local g = q and q.run and not Game.dead and t - q.t < 1 and PJ.obj("ToggleGameController_3")
+    local d = g and tonumber(try(function() return g.DollProgress end))
+    if not d then return end
+    local want = q.doll + q.v * math.min(0.5, t - q.t)
+    if d > want + 5 and try(function() return g.CaterpillarCanCrossRevealBorder end) == true and PJ.spline() == q.sp then
+        pcall(function() g.DollProgress = want; g.CaterpillarAccelerationAfterReveal = 0 end)
+    end
+end
+-- the end of the introduction without the introduction: the TV and Mommy are silent, then what her speech ends with (the ActivationHandler of
+-- BP_MommyStatuesIntro_2: gate, checkpoint 23, the game itself). A 2nd run of it later does nothing (the game's own TutorialAlreadyPlaying)
+function PJ.skip_intro()
+    local g, tv, m, box = PJ.obj("ToggleGameController_3"), PJ.obj("TV_LoreBP2"), PJ.obj("BP_MommyStatuesIntro_2"), PJ.obj("ActivateOnOverlap_StatuesTV")
+    if not g or try(function() return g.GameLock end) ~= true or Game.dead then return end
+    if box then pcall(function() box.HasBeenUsed = true end) end             -- (else the TV starts when he walks on)
+    local on = tv and try(function() return tv["Has Been Activated"] end) == true
+    if on then pcall(function() tv.MediaPlayer:Close(); tv["FadeIntoLevel"](tv, 1.0) end) end       -- (its own end, but without starting Mommy's 36 s)
+    if m then pcall(function() m.mommy_statues_intro:SetHiddenInGame(true, false) end) end
+    if P.Tense then P.Tense.sweep({ Mommy_Before_Statues_Cue = true }, "the others play already") end    -- (her voice is a sound of the world)
+    local h = m and try(function() local x = m.ActivationHandler; return x:IsValid() and x or nil end)
+    local r = h and pcall(function() h:RunAll() end)
+    if try(function() return g.GameLock end) == true then pcall(function() g["ElectricalInterface"](g, true) end) end
+    log("Statues: a friend plays already - in the game without the introduction (TV %s, %s)", on and "was on" or "off", tostring(r))
+end
+function PJ.tick()
+    if P.CHAPTER ~= 2 or not ENABLE_MINIGAMES then return end
+    local t = now()
+    PJ.smooth(t)
+    if t - PJ.t < (PJ.run and 0.1 or 0.5) then return end
+    PJ.t = t
+    local g = PJ.obj("ToggleGameController_3")
+    -- (second 12-23, bug 14 "Mommy is extremely quiet at Statues"): her speech is a sound at her place, 15 m beside us, cue volume 0.75, falling
+    -- off over 100 m - the game's own mix, about 7 dB less than at her side. Raised by that much
+    if g and not PJ.loud then
+        local cue = try(StaticFindObject, "/Game/Assets/Characters/Mommy_LongLegs/Anim/CH2_StatuesIntro/Mommy_Before_Statues_Cue.Mommy_Before_Statues_Cue")
+        if valid(cue) then PJ.loud = true; pcall(function() cue.VolumeMultiplier = 1.7 end) end
+    end
+    local run = g and not Game.dead and try(function() return g.GameLock end) == false
+        and try(function() return g.GameWon end) ~= true or false
+    local _, cp = P.cp_info()
+    if run and cp >= PJ.CP_OVER then
+        PJ.lock(g)
+        log("Statues: PJ's game ran at checkpoint %d - stopped", cp)
+        run = false
+    end
+    -- (second 12-23, REAL 3 windows) after a real win the game never locks its controller: light and dark went on for good and PJ.lit fought it
+    -- every 3 s. Locked once at checkpoint 24, 15 s after the win (the music is faded out by the running controller, 10 s)
+    if run or not g or Game.dead then PJ.won_at = nil
+    elseif cp >= PJ.CP_OVER and try(function() return g.GameWon end) == true and try(function() return g.GameLock end) == false then
+        PJ.won_at = PJ.won_at or t
+        if t - PJ.won_at > 15 then PJ.won_at = nil; PJ.lock(g); log("Statues: PJ's game is won and over: its light switching stopped") end
+    end
+    if g and not run and not Game.dead and (PJ.run or (cp >= PJ.CP_OVER and t - (PJ.lit_at or -100) > 3)) then PJ.lit(g) end
+    if run ~= PJ.run then PJ.run = run; log("Statues: PJ's game %s here", run and "runs" or "is over / not running") end
+    if not Coop.active() then return end
+    local L, near
+    local doll = run and tonumber(try(function() return g.DollProgress end)) or 0
+    PJ.sp = run and PJ.spline() or "-"
+    PJ.y = run and tonumber(try(function() return Game.pawn:K2_GetActorLocation().Y end)) or 0
+    for id, q in pairs(PJ.peers) do
+        if not Net.players[id] or t - q.t > 2 then PJ.peers[id] = nil
+        elseif q.run then
+            if Net.myid and id < Net.myid and (not L or id < L) then L = id end
+            if run and q.sp == PJ.sp and q.y and q.y < PJ.y - (PJ.slow == id and -100 or 100) and (not near or q.y < PJ.peers[near].y) then near = id end
+            PJ.any = t
+        end
+    end
+    if g and not run and not Game.dead and PJ.any and t - PJ.any < 1 and cp < PJ.CP_OVER and t - (PJ.start_at or -100) > 10
+        and try(function() return g.GameWon end) ~= true and P.SpawnAt and t - P.SpawnAt > 5 then
+        local me = valid(Game.pawn) and try(function() return Game.pawn:K2_GetActorLocation() end)
+        -- (second 12-23, item 24b, the user's rule) a friend plays already: whoever is in the room - just walked in, came by F6, back from a
+        -- death, or still sits in the introduction (TV, then Mommy) - is in the game at once, without the rest of it. Who is there from the
+        -- beginning hears all of it (every game's introduction runs by itself; the first one over starts the game for all). Nobody plays =
+        -- nothing happens here. (before: 50 s after his own TV had started)
+        if me and me.Y > 3720 and me.Y < 12000 and me.Z > -1000 and math.abs(me.X) < 900 then
+            PJ.start_at = t
+            P.late(PJ.skip_intro, "pj start")                -- (fix 12-18: lights / music / caterpillar start: late queue, not the tick)
+        end
+    end
+    if not run and not PJ.sent_run then return end
+    local lights = try(function() return g.LightsOn end) == true
+    local timer = tonumber(try(function() return g.StateChangeTimer end)) or 0
+    local ticks = tonumber(try(function() return g.TicksTillStateChange end)) or 0
+    local q = run and L and PJ.peers[L]
+    if q then PJ.follow(g, q, t, lights, timer, ticks) end
+    PJ.slow = near                                         -- (see PJ.smooth)
+    local key = ("%d %d"):format(run and 1 or 0, lights and 1 or 0)
+    if key ~= PJ.sent or t - PJ.sent_at > (run and 0.09 or 0.4) then         -- (G1: PJ's place 10 x a second while it runs)
+        Coop.send_event("pj", ("%s %.2f %d %.0f %s %.0f"):format(key, timer, ticks, doll, PJ.sp or "-", PJ.y or 0))
+        PJ.sent, PJ.sent_at, PJ.sent_run = key, t, run
+    end
+end
+-- light / dark phase of the leader: StateChangeTimer counts down (~4 s), then 3 flicker ticks of 0.15 s switch the light.
+-- Same light: take over his timer (minus the message's age); other light: timer 0 = our own flicker warning starts now
+-- and switches it (never in the middle of a flicker)
+function PJ.follow(g, q, t, lights, timer, ticks)
+    if t - q.t > 0.6 or ticks < 3 or q.ticks < 3 then return end
+    local want = q.timer - (t - q.t)
+    if lights ~= q.lights then
+        if timer > 0.3 then pcall(function() g.StateChangeTimer = 0 end) end
+    elseif want > 0.2 and math.abs(timer - want) > 0.3 then
+        pcall(function() g.StateChangeTimer = want end)
+    end
+end
+Coop.on("pj", function(from, rest)
+    local run, li, tm, ti, doll, sp, y = rest:match("^(%d) (%d) (%-?[%d.]+) (%-?%d+) (%-?%d+) ?([%w_%-]*) ?(%-?%d*)$")
+    if not run or P.CHAPTER ~= 2 then return end
+    local o, t = PJ.peers[from], now()
+    PJ.peers[from] = { t = t, run = run == "1", lights = li == "1", timer = tonumber(tm), ticks = tonumber(ti), doll = tonumber(doll), sp = sp, y = tonumber(y),
+        v = o and o.run and o.sp == sp and math.max(0, math.min(700, (tonumber(doll) - o.doll) / math.max(0.1, t - o.t))) or 0 }
+end)
+table.insert(Handlers.unload, function() PJ.loud = nil; PJ.run, PJ.sent_run, PJ.start_at, PJ.t, PJ.slow, PJ.sp, PJ.y = false, false, nil, -100, nil, nil, nil end)
+end
+
+------------------------------------------------------------------ Kissy Missy's scene (1.9.6)
+-- The spiral staircase's trigger boxes are overlap events of the level script: only the player who walked in saw Kissy
+-- Missy (and only his gate opened). Her scene (KissyMissy_Reveal_2) starting here is shared; a friend's game runs the level
+-- script's own trigger event with its own player (the scene, her lever and the gate, as if they walked in). Team state:
+-- a friend who comes later / reloads before the next checkpoint gets it once the area is loaded.
+do
+local KM = { P = "/Game/Levels/Chapter2/SpiralStaircase.SpiralStaircase:PersistentLevel.", SEQ = "KissyMissy_Reveal_2",
+    LS = "SpiralStaircase_C_8", BOX = "KissyMissyTriggerBox",
+    FN = "BndEvt__SpiralStaircase_KissyMissyTriggerBox_K2Node_ActorBoundEvent_2_ActorBeginOverlapSignature__DelegateSignature",
+    t = -100, team = false, played = false }
+P.KM = KM
+function KM.obj(n) return P.find_cached(KM.P .. n) end
+function KM.tick()
+    if P.CHAPTER ~= 2 then return end
+    local t = now()
+    if t - KM.t < 0.5 then return end
+    KM.t = t
+    local sq = KM.obj(KM.SEQ)
+    local sp = sq and try(function() return sq.SequencePlayer end)
+    if not valid(sp) then return end
+    local playing = try(function() return sp:IsPlaying() end) == true
+    if playing and not KM.played then
+        KM.played, KM.seen = true, true
+        if not KM.applied and not KM.team and Coop.active() then Coop.send_event("kissy", "1"); log("Kissy Missy's scene started here: shared") end
+        KM.team = true
+    end
+    local _, cp = P.cp_info()
+    if KM.team and not KM.seen and not KM.applied and cp >= 17 and cp <= 19 and not Game.dead and not P.quiet()
+        and P.SpawnAt and t - P.SpawnAt > 4 then
+        local ls, box, pw = KM.obj(KM.LS), KM.obj(KM.BOX), Game.pawn
+        if ls and box and valid(pw) then
+            KM.applied, KM.seen = true, true
+            P.late(function()
+                local ok = pcall(function() ls[KM.FN](ls, box, pw) end)
+                log("friend saw Kissy Missy: her scene runs here too (%s)", tostring(ok))
+            end, "kissy")
+        end
+    end
+end
+Coop.on("kissy", function(from) if P.CHAPTER == 2 and not P.old_progress(from) then KM.team = true end end)
+table.insert(Handlers.join, function(id) if P.CHAPTER == 2 and KM.team then Coop.send_to(id, "kissy", "1") end end)
+table.insert(Handlers.unload, function() KM.played, KM.applied = false, false end)
+table.insert(P.NewGameReset or {}, function() KM.team, KM.seen = false, false end)
+end
+
 ------------------------------------------------------------------ wiring
 -- Alone in a room for a while: the usual reason is a different code or a different chapter (rooms are
 -- per chapter - a Chapter 2 code typed into Chapter 1 opens an empty Chapter 1 room). Say so once.
@@ -2454,6 +4081,12 @@ table.insert(Handlers.tick, function(dt, have)
     crumb("extra: pose"); pose_tick(dt)
     local S = P.Perf and P.Perf.sec
     if S then S.x_motion = (S.x_motion or 0) + c1 - c0; S.x_pose = (S.x_pose or 0) + os.clock() - c1 end
+    -- (an engine error inside a minigame call escapes pcall and left MG.applying set: every minigame sync was off)
+    if MG.applying then log("minigame: applying flag was stuck - reset"); MG.applying = false end
+    if P.CHAPTER == 2 then crumb("extra: musical memory"); pcall(MM.tick) end
+    if P.CHAPTER == 2 then crumb("extra: wack-a-wuggy"); pcall(P.WW.tick) end
+    if P.CHAPTER == 2 then crumb("extra: statues"); pcall(P.PJ.tick) end
+    if P.CHAPTER == 2 then crumb("extra: kissy"); pcall(P.KM.tick) end
     if P.CHAPTER == 2 and P.Census.fresh and MG.gen ~= P.Census.gen then MG.gen = P.Census.gen; crumb("extra: minigames"); pcall(mg_hook, true)
     elseif MG.retry_at and now() > MG.retry_at then pcall(mg_hook, false) end
     crumb("extra: done")
@@ -2465,7 +4098,7 @@ end)
 table.insert(Handlers.unload, function()
     -- the level is going away: forget every engine object
     Popup.actors, Popup.cls = {}, nil
-    Motion.tracked, Motion.scan_at = {}, -100
+    Motion.tracked, Motion.scan_at, Motion.miss = {}, -100, {}
     -- the candidate list holds objects of the old world; the next list is fetched 10 s after the load
     -- (right after it only a handful of actors exist yet)
     Motion.smchk = {}
@@ -2819,7 +4452,7 @@ if P.CHAPTER == 3 then
                         local pitch = math.deg(math.atan(dz, math.sqrt(dx * dx + dy * dy)))
                         hand:K2_SetActorLocationAndRotation(
                             { X = f.X + dx / len * H3.fwd, Y = f.Y + dy / len * H3.fwd, Z = f.Z + dz / len * H3.fwd },
-                            { Pitch = pitch + H3.pitch, Yaw = yaw + H3.yaw, Roll = (side == "L" and H3.roll or -H3.roll) }, false, {}, true)
+                            ROT(pitch + H3.pitch, yaw + H3.yaw, (side == "L" and H3.roll or -H3.roll)), false, POUT(), true)
                         local sc = H3.scale
                         local key = sc .. (Src[side] and Src[side].mirror and "m" or "")
                         if p["h3sc" .. side] ~= key then

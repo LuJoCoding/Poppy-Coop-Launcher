@@ -61,8 +61,27 @@ static const std::unordered_map<std::wstring, std::wstring>& de_table() {
         { L"GAME VERSION", L"SPIELVERSION" },
         { L" is installed more than once", L" ist mehrmals installiert" },
         { L"Which version do you want to play with the co-op mod? You and your friends should use the same one. You can change it later in the chapter settings.", L"Mit welcher Version willst du mit der Koop-Mod spielen? Du und deine Freunde solltet dieselbe nehmen. Du kannst das später in den Kapitel-Einstellungen ändern." },
-        { L"Older version (downpatch)", L"Ältere Version (Downpatch)" },
-        { L"Newest version (Steam)", L"Neueste Version (Steam)" },
+        { L"Steam console version", L"Konsolen-Version" },
+        { L"Steam version", L"Steam-Version" },
+        { L" - found automatically (", L" - automatisch gefunden (" },
+        { L"Steam library", L"Steam-Bibliothek" },
+        { L"Steam console download folder", L"Download-Ordner der Steam-Konsole" },
+        { L"Get Chapter 1 version 1.3", L"Kapitel 1 in Version 1.3 holen" },
+        { L"Co-op works with your version, but 1.3 is supported better. Only the Steam console downloads it. Play the same version as your friends.", L"Koop läuft mit deiner Version, aber die 1.3 wird besser unterstützt. Die gibt es nur über die Steam-Konsole. Spielt alle dieselbe Version." },
+        { L"Co-op works with your version, but 1.3 is supported better. Some puzzles may not be shared.", L"Koop läuft mit deiner Version, aber die 1.3 wird besser unterstützt. Manche Rätsel werden vielleicht nicht geteilt." },
+        { L"How to get 1.3", L"So bekommst du 1.3" },
+        { L"Version on Unreal Engine 4", L"Version mit Unreal Engine 4" },
+        { L"Version 1.3 (Unreal Engine 5)", L"Version 1.3 (Unreal Engine 5)" },
+        { L"Copy the command, then open the Steam console.", L"Befehl kopieren, dann die Steam-Konsole öffnen." },
+        { L"Copy command", L"Befehl kopieren" },
+        { L"Open Steam console", L"Steam-Konsole öffnen" },
+        { L"Command copied - paste it into the Steam console.", L"Befehl kopiert. Füge ihn in der Steam-Konsole ein." },
+        { L"Paste it into the console, press Enter and wait for \"Depot download complete\" (about 2.7 GB).", L"In der Konsole einfügen, Enter drücken und auf \"Depot download complete\" warten (etwa 2,7 GB)." },
+        { L"Then press Search again. The download lands in this folder:", L"Danach auf \"Erneut suchen\". Der Download landet in diesem Ordner:" },
+        { L"Steam overwrites whatever is already in that folder.", L"Was schon in diesem Ordner liegt, überschreibt Steam." },
+        { L"Search again", L"Erneut suchen" },
+        { L"Selected now: ", L"Gerade eingestellt: " },
+        { L"Co-op works best with Chapter 1 version 1.3 (Steam console version). ", L"Am besten läuft Koop mit Kapitel 1 in Version 1.3 (Konsolen-Version). " },
         { L"\x2713 in use", L"\x2713 in Benutzung" },
         { L"Use this \x203A", L"Diese nehmen \x203A" },
         { L" selected", L" ausgewählt" },
@@ -124,7 +143,7 @@ static const std::unordered_map<std::wstring, std::wstring>& de_table() {
         { L"No room code on the clipboard.", L"Kein Raum-Code in der Zwischenablage." },
         { L"Not installed", L"Nicht installiert" },
         { L"OK?", L"OK?" },
-        { L"Only found the old Chapter 1 - co-op needs v1.3.", L"Nur das alte Kapitel 1 gefunden - Koop braucht v1.3." },
+        { L"1.3 not found yet. Is the download finished?", L"1.3 noch nicht gefunden. Ist der Download fertig?" },
         { L"Open folder", L"Ordner öffnen" },
         { L"PLAYER NAME", L"SPIELERNAME" },
         { L"POPPY PLAYTIME", L"POPPY PLAYTIME" },
@@ -244,8 +263,8 @@ static const std::unordered_map<std::wstring, std::wstring>& de_table() {
         { L"The game didn't open yet - check Steam.", L"Das Spiel ist noch nicht offen - prüfe Steam." },
         { L"The game is already running - close it to switch rooms.", L"Das Spiel läuft schon - schließe es, um den Raum zu wechseln." },
         { L"The game is running - changes apply next time you start it.", L"Das Spiel läuft - Änderungen gelten beim nächsten Start." },
-        { L"The launcher looked in all your Steam libraries and in Steam's download folder - a version downloaded with the Steam console (downpatch) always ends up there:", L"Der Launcher hat in allen Steam-Bibliotheken und im Steam-Download-Ordner gesucht - eine mit der Steam-Konsole (Downpatch) geladene Version landet immer hier:" },
-        { L"This is the old Chapter 1 - update it to v1.3 in Steam first", L"Das ist das alte Kapitel 1 - aktualisiere es zuerst in Steam auf v1.3" },
+        { L"The launcher looked in all your Steam libraries and in Steam's download folder - a Steam console version always ends up there:", L"Der Launcher hat in allen Steam-Bibliotheken und im Steam-Download-Ordner gesucht - eine Konsolen-Version landet immer hier:" },
+        { L"Chapter 1 found (Unreal Engine 4). 1.3 is supported better", L"Kapitel 1 gefunden (Unreal Engine 4). 1.3 wird besser unterstützt" },
         { L"Type a name first.", L"Gib zuerst einen Namen ein." },
         { L"Type your friend's room code first.", L"Gib zuerst den Raum-Code deines Freundes ein." },
         { L"UE4SS.log is selected - send it to us (Discord) together with what happened.", L"UE4SS.log ist markiert - schick sie uns (Discord) mit einer Beschreibung, was passiert ist." },
@@ -744,10 +763,10 @@ static void button(int x, int y, int w, int h, const std::wstring& label, Btn st
 }
 
 static bool launch_field(const std::wstring* v) { for (auto& c : g_ch) if (&c.launch_opts == v) return true; return false; }
-// a single-line text box; the focused one gets the keyboard (WM_CHAR)
-struct Field { std::wstring* value; size_t max; bool code; };
-static Field g_focus = { nullptr, 0, false };
-static bool g_caret_on = true;
+// a single-line text box; the focused one gets the keyboard (editing: textedit.h)
+static void copy_text(const std::wstring& s);
+static std::wstring clipboard_text();
+#include "textedit.h"
 static void textbox(int x, int y, int w, int h, std::wstring* value, size_t max, bool code, const std::wstring& placeholder, HFONT f) {
     RECT r = R(x, y, w, h);
     bool focused = g_focus.value == value;
@@ -756,16 +775,7 @@ static void textbox(int x, int y, int w, int h, std::wstring* value, size_t max,
     frame(r, mix(mix(C_LINE, C_DIM, ht), accent(), ft), 8, ft > 0.5 ? 2 : 1);
     RECT tr = { r.left + S(14), r.top, r.right - S(10), r.bottom };
     if (value->empty() && !focused) text(tr, placeholder, f, mix(C_DIM, C_BG, 0.3), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    else {
-        // longer than the box: while typing, show the end (where the caret is)
-        bool tail = focused && S(text_w(*value, f)) > tr.right - tr.left - S(4);
-        text(tr, *value, f, C_TEXT, (tail ? DT_RIGHT : DT_LEFT | DT_END_ELLIPSIS) | DT_VCENTER | DT_SINGLELINE);
-    }
-    if (focused && g_caret_on) {
-        int cx = std::min((int)(tr.left + S(text_w(*value, f)) + S(1)), (int)tr.right - S(2));
-        RECT c = { cx, r.top + S(10), cx + S(2), r.bottom - S(10) };
-        fill(c, accent());
-    }
+    ed_draw(r, tr, value, max, code, false, f);
     click(r, [=] { g_focus = { value, max, code }; g_caret_on = true; });
 }
 
@@ -1207,7 +1217,7 @@ static std::wstring dir_message(const Chapter& c, COLORREF& col) {
     switch (c.state) {
     case DirState::Ok: col = C_OK; return c.needs_ue5 ? L"Chapter 1 v1.3 found (Unreal Engine 5)" : L"Chapter " + std::to_wstring(c.num) + L" found";
     case DirState::OkUnknownVersion: col = C_OK; return tr(L"Poppy Playtime found (version couldn't be checked)");
-    case DirState::OldVersion: col = C_BAD; return tr(L"This is the old Chapter 1 - update it to v1.3 in Steam first");
+    case DirState::OldVersion: col = C_WARN; return tr(L"Chapter 1 found (Unreal Engine 4). 1.3 is supported better");
     case DirState::NotFound: col = C_BAD; return tr(L"Chapter ") + std::to_wstring(c.num) + tr(L" isn't in that folder");
     default: col = C_DIM; return tr(L"No folder selected yet - click Browse");
     }
@@ -1226,13 +1236,15 @@ static void progress_button(int x, int y, int w, int h, const std::wstring& labe
 static void search_again(Chapter& c) {
     Detect d = detect_game(c);
     c.detect = (int)d.what;
+    iv_reset();                                    // the new folder has its own mod version
     if (d.what == Found::Ok) {
         c.dir = d.dir; c.found_where = d.where; bind_dir(c); c.state = check_dir(c, c.dir);
         ini_set(L"Launcher", c.ini_key, c.dir);
-        toast(tr(L"Found Chapter ") + std::to_wstring(c.num) + tr(L" in your ") + d.where + L".");
+        toast(tr(L"Found Chapter ") + std::to_wstring(c.num) + tr(L" in your ") + tr(d.where.c_str()) + L".");
     } else if (d.what == Found::OldVersion) {
-        c.dir = d.dir; c.found_where = d.where; c.state = check_dir(c, c.dir);
-        toast(tr(L"Only found the old Chapter 1 - co-op needs v1.3."));
+        c.dir = d.dir; c.found_where = d.where; bind_dir(c); c.state = check_dir(c, c.dir);
+        ini_set(L"Launcher", c.ini_key, c.dir);
+        toast(tr(L"1.3 not found yet. Is the download finished?"));
     } else toast(tr(L"Still not found - choose the folder yourself."));
 }
 
@@ -1248,7 +1260,7 @@ static void draw_folder_row(Chapter& c, int y) {
     else button(MX + MW - 118, y, 118, 40, tr(L"Browse"), Btn::Secondary, [pc] { browse_folder(*pc); pc->found_where.clear(); });
     COLORREF col;
     std::wstring m = dir_message(c, col);
-    if (dir_usable(c.state) && !c.found_where.empty()) m += L" - found automatically (" + c.found_where + L")";
+    if (dir_usable(c.state) && !c.found_where.empty()) m += tr(L" - found automatically (") + tr(c.found_where.c_str()) + L")";
     circle(MX + 6, y + 58, 4, col);
     text(R(MX + 18, y + 49, MW - 18, 20), m, F_SMALL, col, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
@@ -1262,8 +1274,8 @@ static void draw_not_found(Chapter& c, int y) {
     circle(MX + 12, y + 56, 12, mix(C_CARD, C_WARN, 0.25));
     text(R(MX, y + 44, 24, 24), L"?", F_BOLD, C_WARN, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     text(R(MX + 36, y + 42, MW - 36, 28), tr(L"Chapter ") + std::to_wstring(c.num) + tr(L" wasn't found automatically"), F_BIG, C_TEXT, DT_LEFT | DT_SINGLELINE);
-    text(R(MX, y + 84, MW, 40), tr(L"The launcher looked in all your Steam libraries and in Steam's download folder - a version "
-         L"downloaded with the Steam console (downpatch) always ends up there:"), F_SMALL, C_DIM);
+    text(R(MX, y + 84, MW, 40), tr(L"The launcher looked in all your Steam libraries and in Steam's download folder - a "
+         L"Steam console version always ends up there:"), F_SMALL, C_DIM);
     std::wstring depot = *c.appid ? L"steamapps\\content\\app_" + std::wstring(c.appid) + L"\\depot_" + std::to_wstring(_wtoi(c.appid) + 1)
                                   : L"steamapps\\common\\" + std::wstring(c.steam_folder);
     RECT pr = R(MX, y + 126, MW, 34);
@@ -1275,6 +1287,39 @@ static void draw_not_found(Chapter& c, int y) {
     button(MX + MW - 380, y + 270, 148, 44, tr(L"Search again"), Btn::Ghost, [pc] { search_again(*pc); });
 }
 
+// Chapter 1 on Unreal 4 (1.2 is what Steam installs) is playable. 1.3 is supported better, only the Steam console downloads it
+static bool g_show_13 = false;
+static const wchar_t* CH1_DEPOT_CMD = L"download_depot 1721470 1721471 1791252873090904500";
+static void draw_old_version(Chapter& c, int y) {
+    g_view = 6;
+    fill(R(MX - 16, y, MW + 32, 414), C_CARD, 14);
+    text(R(MX, y + 18, MW, 20), tr(L"SET UP CHAPTER ") + std::to_wstring(c.num), F_SMALL, acc_text(), DT_LEFT | DT_SINGLELINE);
+    text(R(MX, y + 38, MW, 28), tr(L"Get Chapter 1 version 1.3"), F_BIG, C_TEXT, DT_LEFT | DT_SINGLELINE);
+    text(R(MX, y + 70, MW, 40), tr(L"Co-op works with your version, but 1.3 is supported better. Only the Steam console downloads it. Play the same version as your friends."), F_BODY, C_TEXT);
+    auto step = [&](int n, int sy, int w, const wchar_t* t) {
+        circle(MX + 10, sy + 9, 10, mix(C_CARD, accent(), 0.3));
+        text(R(MX, sy, 20, 18), std::to_wstring(n), F_SMALL, C_TEXT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        text(R(MX + 30, sy, w, 40), tr(t), F_BODY, C_TEXT);
+    };
+    auto box = [&](int by, const std::wstring& t) {
+        fill(R(MX + 30, by, MW - 30, 30), C_BG, 8);
+        text(R(MX + 44, by, MW - 58, 30), t, F_SMALL, C_TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+    };
+    step(1, y + 116, MW - 376, L"Copy the command, then open the Steam console.");
+    button(MX + MW - 336, y + 112, 156, 34, tr(L"Copy command"), Btn::Primary, [] { copy_text(CH1_DEPOT_CMD); toast(tr(L"Command copied - paste it into the Steam console.")); });
+    button(MX + MW - 172, y + 112, 172, 34, tr(L"Open Steam console"), Btn::Secondary, [] { ShellExecuteW(nullptr, L"open", L"steam://open/console", nullptr, nullptr, SW_SHOWNORMAL); });
+    box(y + 154, CH1_DEPOT_CMD);
+    step(2, y + 198, MW - 30, L"Paste it into the console, press Enter and wait for \"Depot download complete\" (about 2.7 GB).");
+    step(3, y + 242, MW - 30, L"Then press Search again. The download lands in this folder:");
+    box(y + 272, running_on_wine() ? L"Steam/ubuntu12_32/steamapps/content/app_1721470/depot_1721471" : L"Steam\\steamapps\\content\\app_1721470\\depot_1721471");
+    text(R(MX + 30, y + 308, MW - 30, 18), tr(L"Steam overwrites whatever is already in that folder."), F_SMALL, C_DIM, DT_LEFT | DT_SINGLELINE);
+    text(R(MX, y + 334, MW, 18), tr(L"Selected now: ") + c.dir, F_SMALL, C_DIM, DT_LEFT | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+    Chapter* pc = &c;
+    button(MX, y + 360, 120, 42, tr(L"\x2039  Back"), Btn::Ghost, [] { g_show_13 = false; });
+    button(MX + MW - 372, y + 360, 180, 42, tr(L"Choose folder..."), Btn::Ghost, [pc] { browse_folder(*pc); pc->found_where.clear(); });
+    button(MX + MW - 180, y + 360, 180, 42, tr(L"Search again"), Btn::Primary, [pc] { search_again(*pc); });
+}
+
 static void draw_setup(Chapter& c, int y) {
     if (c.dir.empty()) { draw_not_found(c, y); return; }
     g_view = 2;
@@ -1284,7 +1329,7 @@ static void draw_setup(Chapter& c, int y) {
     bool found = dir_usable(c.state);
     text(R(MX, y + 38, MW, 26), found ? tr(L"Chapter ") + std::to_wstring(c.num) + tr(L" is ready to be set up")
                                       : L"Where is Chapter " + std::to_wstring(c.num) + L" installed?", F_BIG, C_TEXT, DT_LEFT | DT_SINGLELINE);
-    std::wstring tip = c.needs_ue5 ? L"Co-op needs Chapter 1 version 1.3 (the current Steam version). " : L"";
+    std::wstring tip = c.needs_ue5 ? tr(L"Co-op works best with Chapter 1 version 1.3 (Steam console version). ") : L"";
     tip += found ? tr(L"Is this the right folder? If not, pick another one with Browse.")
                  : L"Pick the folder that contains " + (by_folder(c) ? tr(L"the game's .exe") : c.exe) + L" (Steam > right-click the game > Manage > Browse local files).";
     text(R(MX, y + 68, MW, 40), tip, F_SMALL, C_DIM);
@@ -1297,6 +1342,7 @@ static void draw_setup(Chapter& c, int y) {
     if (g_installing && g_install_ch == g_sel) { progress_button(MX + MW - 220, y + 270, 220, 44, L"Installing"); return; }
     bool ok = found && !trim(g_prof.name).empty() && !g_installing;
     int idx = g_sel;
+    if (c.state == DirState::OldVersion) button(MX, y + 270, 220, 44, tr(L"How to get 1.3"), Btn::Ghost, [] { g_show_13 = true; });
     button(MX + MW - 220, y + 270, 220, 44, tr(L"Install co-op mod"), Btn::Primary, [idx] {
         g_prof.name = clean_name(g_prof.name); save_profile(); g_focus = {};
         if (game_running(g_ch[idx])) { toast(tr(L"Close Poppy Playtime first so the mod can be installed.")); return; }
@@ -1415,7 +1461,11 @@ static void draw_play_bar(Chapter& c, int y) {
 }
 
 
-// 1.8.8: several copies of the chapter on this PC (current Steam version + a downpatch for speedruns): which one?
+static std::wstring version_title(const Chapter& c, const GameInstall& gi) {
+    if (!c.needs_ue5) return gi.downpatch ? tr(L"Steam console version") : tr(L"Steam version");
+    return check_dir(c, gi.dir) == DirState::OldVersion ? tr(L"Version on Unreal Engine 4") : tr(L"Version 1.3 (Unreal Engine 5)");
+}
+// 1.8.8: several copies of the chapter on this PC (Steam version + Steam console versions): which one?
 // Asked once; can be changed later in the chapter settings ("Game version").
 static void draw_version_pick(Chapter& c, int y) {
     g_view = 5;
@@ -1433,7 +1483,7 @@ static void draw_version_pick(Chapter& c, int y) {
         bool hv = hover(r);
         fill(r, hv ? C_CARD2 : C_BG, 10);
         if (sel || hv) frame(r, accent(), 10, sel ? 2 : 1);
-        std::wstring title = gi.downpatch ? tr(L"Older version (downpatch)") : tr(L"Newest version (Steam)");
+        std::wstring title = version_title(c, gi);
         text(R(MX + 18, ry + 10, MW - 160, 24), title, F_BOLD, C_TEXT, DT_LEFT | DT_SINGLELINE);
         text(R(MX + 18, ry + 38, MW - 160, 22), gi.dir, F_SMALL, C_DIM, DT_LEFT | DT_SINGLELINE | DT_PATH_ELLIPSIS);
         if (sel) text(R(MX + MW - 140, ry, 124, rh), tr(L"\x2713 in use"), F_SMALL, acc_text(), DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
@@ -1444,7 +1494,7 @@ static void draw_version_pick(Chapter& c, int y) {
             GameInstall gi2 = pc->installs[i];
             pick_install(*pc, gi2);
             g_pick_ver = false; iv_reset();
-            toast((gi2.downpatch ? tr(L"Older version (downpatch)") : tr(L"Newest version (Steam)")) + tr(L" selected"));
+            toast(version_title(*pc, gi2) + tr(L" selected"));
         });
         ry += rh + 10;
     }
@@ -1495,9 +1545,17 @@ static void draw_chapter(int h) {
         if (FEATURE_ONLINE) button(MX + MW - 360, 50, 120, 36, tr(L"Report a bug"), Btn::Ghost, [] { open_bug_report(); });
     }
     text(R(MX, 98, MW, 44), tr(c.blurb), F_SMALL, C_DIM);
+    if (c.state != DirState::OldVersion) g_show_13 = false;
+    if (g_show_13) { draw_old_version(c, 152); return; }
     if (!ready) { draw_setup(c, 152); return; }
     g_view = 4;
     draw_modes(156);
+    if (c.state == DirState::OldVersion) {   // 1.2: keep playing, 1.3 is only a hint
+        fill(R(MX, 372, MW, 60), C_CARD, 14);
+        circle(MX + 18, 402, 4, C_WARN);
+        text(R(MX + 32, 388, MW - 232, 40), tr(L"Co-op works with your version, but 1.3 is supported better. Some puzzles may not be shared."), F_SMALL, C_TEXT);
+        button(MX + MW - 184, 384, 170, 36, tr(L"How to get 1.3"), Btn::Secondary, [] { g_show_13 = true; });
+    }
     draw_play_bar(c, h - 100);
 }
 
@@ -1894,7 +1952,7 @@ static void draw_logs(int h) {
 // The player describes what happened; sent with the chosen session's log (and its crash report) to the developers'
 // Discord through the report worker (crashreport.h send_bug_report). Nothing is sent without pressing Send.
 
-// multi-line text box (word wrapped; Enter = new line); longer text scrolls so the end (the caret) stays visible
+// multi-line text box (word wrapped; Enter = new line; longer text scrolls with the caret / the mouse wheel)
 static void textarea(int x, int y, int w, int h, std::wstring* value, size_t max, const std::wstring& placeholder) {
     RECT r = R(x, y, w, h);
     bool focused = g_focus.value == value;
@@ -1903,18 +1961,7 @@ static void textarea(int x, int y, int w, int h, std::wstring* value, size_t max
     frame(r, mix(mix(C_LINE, C_DIM, ht), accent(), ft), 8, ft > 0.5 ? 2 : 1);
     RECT tr_ = { r.left + S(14), r.top + S(10), r.right - S(14), r.bottom - S(10) };
     if (value->empty() && !focused) text(tr_, placeholder, F_BODY, mix(C_DIM, C_BG, 0.3));
-    else {
-        std::wstring t = *value + (focused && g_caret_on ? L"|" : L"");
-        SelectObject(g_dc, F_BODY);
-        RECT calc = { 0, 0, tr_.right - tr_.left, 0 };
-        DrawTextW(g_dc, t.c_str(), (int)t.size(), &calc, DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_CALCRECT | DT_NOPREFIX);
-        int over = std::max(0L, (calc.bottom - calc.top) - (tr_.bottom - tr_.top));
-        int saved = SaveDC(g_dc);
-        IntersectClipRect(g_dc, tr_.left, tr_.top, tr_.right, tr_.bottom);
-        RECT d = { tr_.left, tr_.top - over, tr_.right, tr_.bottom };
-        text(d, t, F_BODY, C_TEXT, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_EDITCONTROL);
-        RestoreDC(g_dc, saved);
-    }
+    ed_draw(r, tr_, value, max, false, true, F_BODY);
     std::wstring cnt = std::to_wstring(value->size()) + L" / " + std::to_wstring(max);
     text(R(x + w - 110, y + h + 4, 110, 16), cnt, F_SMALL, value->size() >= max ? C_WARN : C_DIM, DT_RIGHT | DT_SINGLELINE);
     click(r, [=] { g_focus = { value, max, false }; g_caret_on = true; });
@@ -2002,7 +2049,7 @@ static int text_h(const std::wstring& s, HFONT f, int w) {          // height (l
 static void draw_news(int h) {
     button(MX, 26, 96, 32, tr(L"\x2039  Back"), Btn::Ghost, [] { g_page = g_news_back; });
     text(R(MX + 112, 22, MW - 112, 18), tr(L"WHAT'S NEW"), F_SMALL, acc_text(), DT_LEFT | DT_SINGLELINE);
-    text(R(MX + 112, 38, MW - 360, 30), L"PoppyCoop v" MOD_VERSION, F_BIG, C_TEXT, DT_LEFT | DT_SINGLELINE);
+    text(R(MX + 112, 38, MW - 360, 30), L"PoppyCoop v" LAUNCHER_VERSION, F_BIG, C_TEXT, DT_LEFT | DT_SINGLELINE);
     button(MX + MW - 230, 30, 230, 32, tr(L"All releases on GitHub"), Btn::Ghost, [] { ShellExecuteW(nullptr, L"open", RELEASES_PAGE, nullptr, nullptr, SW_SHOWNORMAL); });
     if (NEWS_N == 0) return;
     if (g_news_sel >= NEWS_N) g_news_sel = 0;
@@ -2014,7 +2061,7 @@ static void draw_news(int h) {
         const ReleaseNotes& rn = RELEASES[i];
         int y = top + (i - first) * (RH + 6);
         RECT r = R(MX, y, LW, RH);
-        bool sel = i == g_news_sel, mine = std::wstring(rn.ver) == MOD_VERSION;
+        bool sel = i == g_news_sel, mine = std::wstring(rn.ver) == LAUNCHER_VERSION;
         fill(r, sel ? mix(C_CARD, accent(), 0.18) : hover(r) ? C_CARD2 : C_CARD, 10);
         if (sel) frame(r, accent(), 10, 2);
         circle(MX + 18, y + RH / 2, 5, i == 0 ? accent() : mix(C_DIM, C_CARD, 0.3));
@@ -2120,7 +2167,7 @@ static void start_self_update() {
 // "Automatic updates": a newer release found at start is installed right away - unless a game is running, or
 // this very version was already tried once (a broken download must not restart the launcher in a loop)
 static void maybe_auto_update() {
-    if (!g_autoupd || g_updating || g_latest.empty() || (g_latest_zip.empty() && g_latest_exe.empty()) || !version_newer(g_latest, MOD_VERSION)) return;
+    if (!g_autoupd || g_updating || g_latest.empty() || (g_latest_zip.empty() && g_latest_exe.empty()) || !version_newer(g_latest, LAUNCHER_VERSION)) return;
     for (size_t i = 0; i < g_ch.size() && i < 8; i++) if (g_running[i]) return;
     if (ini_get(L"Launcher", L"AutoUpdateTried") == g_latest) return;
     ini_set(L"Launcher", L"AutoUpdateTried", g_latest);
@@ -2668,6 +2715,19 @@ static void update_zoom(int w, int h) {
     for (HFONT* f : { &F_LOGO, &F_H1, &F_H2, &F_BODY, &F_SMALL, &F_BOLD, &F_CODE, &F_BIG }) if (*f) DeleteObject(*f);
     make_fonts();
 }
+// smallest client size: MIN_W x MIN_H, but never more than the screen has (150 % on a 1080p laptop: 710 x 1.5 + title bar =
+// 1112 px, the task bar leaves 1040 - PLAY lay below the edge). update_zoom shrinks the page to it
+static SIZE min_client(HWND h) {
+    SIZE m = { (int)(MIN_W * g_dpi + 0.5), (int)(MIN_H * g_dpi + 0.5) };
+    MONITORINFO mi = { sizeof(mi) };
+    if (!GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi)) return m;
+    RECT r = { 0, 0, 0, 0 };
+    adjust_window_rect(r, (DWORD)GetWindowLongW(h, GWL_STYLE));
+    m.cx = std::min(m.cx, mi.rcWork.right - mi.rcWork.left - (r.right - r.left));
+    m.cy = std::min(m.cy, mi.rcWork.bottom - mi.rcWork.top - (r.bottom - r.top));
+    m.cx = std::max<LONG>(m.cx, 400); m.cy = std::max<LONG>(m.cy, 300);
+    return m;
+}
 static void save_window_size() {
     WINDOWPLACEMENT wp = { sizeof(wp) };
     if (!g_wnd || !GetWindowPlacement(g_wnd, &wp)) return;
@@ -2871,6 +2931,7 @@ static void paint(HDC wdc, int w, int h) {
     g_dc = dc;
     SetBkMode(dc, TRANSPARENT);
     g_hits.clear();
+    g_boxes.clear();
     const int tb = bar_h();
     SetViewportOrgEx(dc, 0, tb, nullptr);          // the pages draw below the own title bar (it sits at y -tb..0)
     RECT all = { 0, -tb, w, h };
@@ -2900,7 +2961,7 @@ static void paint(HDC wdc, int w, int h) {
         fill(r, mix(C_BG, C_CARD2, ta), 17);
         text(r, g_toast, F_SMALL, mix(C_BG, C_TEXT, ta), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
-    bool upd = !g_latest.empty() && version_newer(g_latest, MOD_VERSION);
+    bool upd = !g_latest.empty() && version_newer(g_latest, LAUNCHER_VERSION);
     text(R(MX, lh - 26, MW - (upd ? 260 : 136), 18), L"mod v" MOD_VERSION L"  \x00B7  Launcher " LAUNCHER_VERSION L"  \x00B7  " + tr(L"Fan-made co-op mod. Not affiliated with Mob Entertainment."),
          F_SMALL, mix(C_DIM, C_BG, 0.35), DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
     // what's new / newer release on GitHub
@@ -2983,7 +3044,7 @@ static bool install_files(const Chapter& c, const Profile& p, HWND w) {
         if (w) PostMessageW(w, WM_APP_PROGRESS, (WPARAM)(done * 100 / (total ? total : 1)), 0);
     }
     if (ok) ok = write_mod_settings(c, p);
-    if (ok) ok = write_text(mod_dir(c) + L"\\version.txt", MOD_VERSION);
+    if (ok) ok = write_text(mod_dir(c) + L"\\build.txt", mod_build()) && write_text(mod_dir(c) + L"\\version.txt", MOD_VERSION);
     return ok;
 }
 
@@ -3102,6 +3163,21 @@ static void open_invite(const std::wstring& arg) {
 // ------------------------------------------------------------------ window
 static bool g_test = false;
 static void test_tick(HWND h);
+// textedit.h: what may be typed into the focused text box
+static bool ed_char_ok(wchar_t& ch) {
+    const std::wstring* v = g_focus.value;
+    bool an = iswalnum(ch) && ch < 128;
+    if (g_focus.code) { ch = (wchar_t)towupper(ch); return an; }
+    if (v == &g_new_addr) return ch > 32 && ch < 127;          // server address: URL / IP
+    if (launch_field(v)) return ch < 0xD800;                   // start options: anything typable
+    if (v == &g_bug_text || v == &g_bug_contact) return true;  // bug report: free text
+    if (v == &g_friend_edit) return an || ch == L'_' || ch == L'-' || ch == L'#';
+    return an || ch == L'_' || ch == L'-' || ch == L' ';
+}
+static void ed_changed() {
+    if (g_focus.value == &g_prof.join_code || g_focus.value == &g_prof.name) save_profile();
+    if (launch_field(g_focus.value)) for (auto& c : g_ch) if (&c.launch_opts == g_focus.value) ini_set(sec_name(c).c_str(), L"LaunchOptions", c.launch_opts);
+}
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
     case WM_PAINT: {
@@ -3155,7 +3231,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_GETMINMAXINFO: {
-        RECT r = { 0, 0, (int)(MIN_W * g_dpi + 0.5), (int)(MIN_H * g_dpi + 0.5) };
+        SIZE c = min_client(h);
+        RECT r = { 0, 0, c.cx, c.cy };
         adjust_window_rect(r, (DWORD)GetWindowLongW(h, GWL_STYLE));
         auto* mm = (MINMAXINFO*)lp;
         mm->ptMinTrackSize = { r.right - r.left, r.bottom - r.top };
@@ -3163,18 +3240,18 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     }
     case WM_SIZE: {
         // a window manager that ignores the minimum (some Linux desktops): snap back to it
-        if (wp != SIZE_MINIMIZED && wp != SIZE_MAXIMIZED &&
-            (LOWORD(lp) < (int)(MIN_W * g_dpi) - 1 || HIWORD(lp) < (int)(MIN_H * g_dpi) - 1))
+        if (wp != SIZE_MINIMIZED && wp != SIZE_MAXIMIZED && (LOWORD(lp) < min_client(h).cx - 1 || HIWORD(lp) < min_client(h).cy - 1))
             SetTimer(h, TIMER_MINSIZE, 300, nullptr);   // re-checked after the mouse is let go (WM ignores it while dragging)
         InvalidateRect(h, nullptr, FALSE);
         return 0;
     }
     case WM_APP_MINSIZE: {
         RECT cr; GetClientRect(h, &cr);
-        if (IsIconic(h) || IsZoomed(h) || (cr.right >= (int)(MIN_W * g_dpi) - 1 && cr.bottom >= (int)(MIN_H * g_dpi) - 1)) {
+        SIZE c = min_client(h);
+        if (IsIconic(h) || IsZoomed(h) || (cr.right >= c.cx - 1 && cr.bottom >= c.cy - 1)) {
             KillTimer(h, TIMER_MINSIZE); return 0;
         }
-        RECT r = { 0, 0, std::max((int)cr.right, (int)(MIN_W * g_dpi + 0.5)), std::max((int)cr.bottom, (int)(MIN_H * g_dpi + 0.5)) };
+        RECT r = { 0, 0, std::max(cr.right, c.cx), std::max(cr.bottom, c.cy) };
         adjust_window_rect(r, (DWORD)GetWindowLongW(h, GWL_STYLE));
         SetWindowPos(h, nullptr, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         return 0;
@@ -3183,6 +3260,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_MOUSEMOVE: {
         g_mouse = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) - bar_h() };
         if (g_log_drag) log_drag_to(g_mouse.y);
+        ed_mouse_move();
         TRACKMOUSEEVENT t = { sizeof(t), TME_LEAVE, h, 0 }; TrackMouseEvent(&t);
         InvalidateRect(h, nullptr, FALSE);
         return 0;
@@ -3190,6 +3268,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_MOUSELEAVE: g_mouse = { -1, -1 }; InvalidateRect(h, nullptr, FALSE); return 0;
     case WM_SETCURSOR:
         if (LOWORD(lp) == HTCLIENT) {
+            if (g_ed.drag || ed_box_at_mouse()) { SetCursor(LoadCursor(nullptr, IDC_IBEAM)); return TRUE; }
             for (auto& hit : g_hits) if (hit.hand && hover(hit.r)) { SetCursor(LoadCursor(nullptr, IDC_HAND)); return TRUE; }
             SetCursor(LoadCursor(nullptr, IDC_ARROW)); return TRUE;
         }
@@ -3208,12 +3287,14 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         g_pressed = -1;
         for (int i = (int)g_hits.size() - 1; i >= 0; i--) if (hover(g_hits[i].r)) { g_pressed = i; break; }
         if (g_pressed < 0) { g_focus = {}; g_capture = -1; }
+        ed_mouse_down();
         SetCapture(h);
         InvalidateRect(h, nullptr, FALSE);
         return 0;
     }
     case WM_LBUTTONUP: {
         ReleaseCapture();
+        g_ed.drag = false;
         if (g_log_drag) { g_log_drag = false; g_pressed = -1; InvalidateRect(h, nullptr, FALSE); return 0; }
         g_mouse = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) - bar_h() };
         if (g_pressed >= 0 && g_pressed < (int)g_hits.size() && hover(g_hits[g_pressed].r)) {
@@ -3225,6 +3306,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_MOUSEWHEEL:
+        if (ed_wheel(GET_WHEEL_DELTA_WPARAM(wp))) { InvalidateRect(h, nullptr, FALSE); return 0; }
         if (g_page == Page::News) {
             POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
             ScreenToClient(h, &p);
@@ -3249,6 +3331,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_KEYDOWN: case WM_SYSKEYDOWN:
         if (g_capture >= 0) { set_key((UINT)wp); InvalidateRect(h, nullptr, FALSE); return 0; }
+        if (m == WM_KEYDOWN && ed_key(wp)) { InvalidateRect(h, nullptr, FALSE); return 0; }
         if (g_page == Page::News && (wp == VK_UP || wp == VK_DOWN)) {
             news_select(g_news_sel + (wp == VK_DOWN ? 1 : -1));
             InvalidateRect(h, nullptr, FALSE);
@@ -3263,19 +3346,6 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             log_scroll(wp == VK_PRIOR ? g_log_page - 1 : wp == VK_NEXT ? -(g_log_page - 1) : wp == VK_HOME ? ALL : -ALL);
             InvalidateRect(h, nullptr, FALSE); return 0;
         }
-        if (g_focus.value && wp == 'V' && (GetKeyState(VK_CONTROL) & 0x8000)) {
-            std::wstring t = clipboard_text();
-            if (g_focus.code) t = extract_code(t);
-            bool multi = g_focus.value == &g_bug_text;
-            for (wchar_t ch : t) if (g_focus.value->size() < g_focus.max && (ch >= 32 || (multi && ch == L'\n'))) *g_focus.value += g_focus.code ? (wchar_t)towupper(ch) : ch;
-            if (launch_field(g_focus.value)) for (auto& c : g_ch) if (&c.launch_opts == g_focus.value) ini_set(sec_name(c).c_str(), L"LaunchOptions", c.launch_opts);
-            InvalidateRect(h, nullptr, FALSE);
-            return 0;
-        }
-        if (g_focus.value == &g_bug_text && wp == VK_RETURN) {
-            if (g_bug_text.size() < BUG_TEXT_MAX) g_bug_text += L'\n';
-            g_caret_on = true; InvalidateRect(h, nullptr, FALSE); return 0;
-        }
         if (g_focus.value && wp == VK_RETURN) {
             if (g_focus.value == &g_prof.join_code) do_play();
             g_focus = {}; InvalidateRect(h, nullptr, FALSE); return 0;
@@ -3284,19 +3354,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         break;
     case WM_CHAR:
         if (g_focus.value && g_capture < 0) {
-            wchar_t ch = (wchar_t)wp;
-            std::wstring& v = *g_focus.value;
-            if (ch == 8) { if (!v.empty()) v.pop_back(); }
-            else if (ch >= 32 && ch != 127 && v.size() < g_focus.max && !(GetKeyState(VK_CONTROL) & 0x8000)) {
-                if (g_focus.code) { if (iswalnum(ch) && ch < 128) v += (wchar_t)towupper(ch); }
-                else if (g_focus.value == &g_new_addr) { if (ch > 32 && ch < 127) v += ch; }   // server address: URL / IP
-                else if (launch_field(g_focus.value)) { if (ch < 0xD800) v += ch; }   // start options: anything typable
-                else if (g_focus.value == &g_bug_text || g_focus.value == &g_bug_contact) v += ch;   // bug report: free text
-                else if (g_focus.value == &g_friend_edit) { if ((iswalnum(ch) && ch < 128) || ch == L'_' || ch == L'-' || ch == L'#') v += ch; }
-                else if ((iswalnum(ch) && ch < 128) || ch == L'_' || ch == L'-' || ch == L' ') v += ch;
-            }
-            if (g_focus.value == &g_prof.join_code || g_focus.value == &g_prof.name) save_profile();
-            if (launch_field(g_focus.value)) for (auto& c : g_ch) if (&c.launch_opts == g_focus.value) ini_set(sec_name(c).c_str(), L"LaunchOptions", c.launch_opts);
+            ed_type((wchar_t)wp);
             g_caret_on = true;
             InvalidateRect(h, nullptr, FALSE);
             return 0;
@@ -3477,11 +3535,45 @@ static void test_tick(HWND h) {
             SendMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, lp);
             SendMessageW(h, WM_LBUTTONUP, 0, lp);
         } else if (sscanf(line.c_str(), "key %d", &x) == 1) {
+            RECT rc; GetClientRect(h, &rc);
+            HDC dc = GetDC(h); paint(dc, rc.right, rc.bottom); ReleaseDC(h, dc);   // (the text boxes' lines)
             SendMessageW(h, WM_KEYDOWN, (WPARAM)x, 0);
+        } else if (int x2 = 0, y2 = 0; sscanf(line.c_str(), "drag %d %d %d %d", &x, &y, &x2, &y2) == 4) {
+            SendMessageW(h, WM_MOUSEMOVE, 0, MAKELPARAM(S(x), S(y)));
+            SendMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(S(x), S(y)));
+            SendMessageW(h, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(S(x2), S(y2)));
+            SendMessageW(h, WM_LBUTTONUP, 0, MAKELPARAM(S(x2), S(y2)));
+        } else if (sscanf(line.c_str(), "mods %d", &x) == 1) {          // 1 Shift, 2 Ctrl held for the next keys; 0 none
+            BYTE ks[256]; GetKeyboardState(ks);
+            ks[VK_SHIFT] = x & 1 ? 0x80 : 0; ks[VK_CONTROL] = x & 2 ? 0x80 : 0;
+            SetKeyboardState(ks);
         } else if (sscanf(line.c_str(), "settings %d", &x) == 1) {      // sync_game_settings of chapter x
             for (auto& c : g_ch) if (c.num == x) sync_game_settings(c);
         } else if (line.rfind("close", 0) == 0) {
             PostMessageW(h, WM_CLOSE, 0, 0);
+        } else if (line.rfind("input ", 0) == 0 || line.rfind("vk ", 0) == 0) {
+            // the real keyboard path (SendInput -> message queue -> TranslateMessage -> WM_CHAR), not WM_CHAR directly:
+            // "input TEXT" as typed Unicode, "vk A B C" = virtual keys pressed in turn, "vk 17+86" = held together (Ctrl+V)
+            SetForegroundWindow(h); SetFocus(h);
+            std::vector<INPUT> in;
+            auto key = [&](WORD vk, wchar_t uc, bool up) {
+                INPUT i = {}; i.type = INPUT_KEYBOARD; i.ki.wVk = vk; i.ki.wScan = uc;
+                i.ki.dwFlags = (uc ? KEYEVENTF_UNICODE : 0) | (up ? KEYEVENTF_KEYUP : 0);
+                in.push_back(i);
+            };
+            if (line[0] == 'i') { for (wchar_t ch : wide(line.substr(6))) if (ch != L'\r') { key(0, ch, false); key(0, ch, true); } }
+            else {
+                std::string rest = line.substr(3) + " ", combo;
+                for (size_t a0 = 0, sp; (sp = rest.find(' ', a0)) != std::string::npos; a0 = sp + 1) {
+                    combo = rest.substr(a0, sp - a0);
+                    if (combo.empty() || combo == "\r") continue;
+                    std::vector<WORD> held; size_t a = 0;
+                    for (;;) { size_t e = combo.find('+', a); held.push_back((WORD)atoi(combo.substr(a, e - a).c_str())); if (e == std::string::npos) break; a = e + 1; }
+                    for (WORD v : held) key(v, 0, false);
+                    for (size_t k = held.size(); k-- > 0;) key(held[k], 0, true);
+                }
+            }
+            if (!in.empty()) SendInput((UINT)in.size(), in.data(), sizeof(INPUT));
         } else if (line.rfind("type ", 0) == 0) {
             for (wchar_t ch : wide(line.substr(5))) if (ch != L'\r') SendMessageW(h, WM_CHAR, ch, 0);
         }
@@ -3554,7 +3646,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
     if (after_update) arg.clear();
     {   // left over from a self-update
         wchar_t self[MAX_PATH];
-        if (GetModuleFileNameW(nullptr, self, MAX_PATH)) DeleteFileW((std::wstring(self) + L".old").c_str());
+        if (GetModuleFileNameW(nullptr, self, MAX_PATH)) for (const wchar_t* e : { L".old", L".new" }) DeleteFileW((std::wstring(self) + e).c_str());
     }
     // one launcher at a time: hand an invite link to the running one
     HANDLE mtx = CreateMutexW(nullptr, TRUE, L"PoppyCoopLauncherSingleInstance");
@@ -3660,6 +3752,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
     g_wnd = CreateWindowExW(0, wc.lpszClassName, L"Poppy Playtime Co-op", style, CW_USEDEFAULT, CW_USEDEFAULT,
                             ww, wh, nullptr, nullptr, inst, nullptr);
     if (g_own_bar) SetWindowPos(g_wnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    {   // Windows puts new windows lower and lower: not past the edge of the screen
+        MONITORINFO mi = { sizeof(mi) }; RECT w;
+        if (GetWindowRect(g_wnd, &w) && GetMonitorInfoW(MonitorFromWindow(g_wnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+            int x = std::max(mi.rcWork.left, std::min(w.left, mi.rcWork.right - (w.right - w.left))), y = std::max(mi.rcWork.top, std::min(w.top, mi.rcWork.bottom - (w.bottom - w.top)));
+            if (x != w.left || y != w.top) SetWindowPos(g_wnd, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
     if (ini_get(L"Launcher", L"WinMax", L"0") == L"1" && show != SW_SHOWMINIMIZED && show != SW_SHOWMINNOACTIVE) show = SW_SHOWMAXIMIZED;
     // dark title bar (Windows 10 20H1+ / 11); ignored elsewhere
     if (HMODULE dwm = LoadLibraryW(L"dwmapi.dll")) {
@@ -3684,7 +3783,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
     }
     ShowWindow(g_wnd, show);
     UpdateWindow(g_wnd);
-    if (after_update) toast(tr(L"Updated to v") + MOD_VERSION);
+    if (after_update) toast(tr(L"Updated to v") + LAUNCHER_VERSION);
     if (!g_test) maybe_report_crashes();
     SetTimer(g_wnd, TIMER_POLL, 1000, nullptr);
     SetTimer(g_wnd, TIMER_SPLIT, 250, nullptr);       // split screen: keep the game windows in place

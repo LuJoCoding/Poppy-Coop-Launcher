@@ -23,6 +23,8 @@
 -- and are dropped (never touched again) when the world or the widgets change.
 -- UE4SS 3.0.1 in Chapter 3: errors in engine calls can't be caught by pcall - every call has its exact
 -- parameter count (checked in the game's PDB), and every object is IsValid-checked before use.
+_G.POUT = _G.POUT or (function() local t = {} return function() for k in pairs(t) do t[k] = nil end return t end end)()   -- out table for engine calls: UE4SS keeps every table it is given (2.9 KB each, for ever) - always the same one
+local NOIGN = {}   -- traces: nobody to ignore (never the same table as the result)
 local P = _G.PoppyCoop
 if not P or P.CHAPTER ~= 3 then return nil end
 local Game, log, valid, try = P.Game, P.log, P.valid, P.try
@@ -76,7 +78,7 @@ end
 M.maps, M.total, M.stat = {}, 0, { traces = 0, draws = 0, tms = 0, dms = 0, frames = 0, fms = 0 }
 local KSL, KRL
 local C1, C2 = { R = 1, G = 0, B = 0, A = 1 }, { R = 0, G = 1, B = 0, A = 1 }
-local ROT0 = { Pitch = 0, Yaw = 0, Roll = 0 }
+local ROT0 = ROT(0, 0, 0)
 local function ok_obj(o) return o ~= nil and valid(o) end
 
 -- offsets around a cell, nearest first (built once, radius SCAN_MAX); LIM[r] = how many are within r
@@ -134,9 +136,9 @@ end
 
 -- one box trace straight down: height hit, WALL (started inside something) or VOID (nothing)
 local function trace(pawn, x, y, fz)
-    local hit = {}       -- a fresh table each time: a filled hit table can't be passed again (UObject fields)
+    local hit = POUT()
     local r = KSL:BoxTraceSingle(pawn, { X = x, Y = y, Z = fz + M.TOP }, { X = x, Y = y, Z = fz - M.DROP },
-        { X = M.HALF, Y = M.HALF, Z = 5 }, ROT0, 0, false, {}, 0, hit, true, C1, C2, 0)
+        { X = M.HALF, Y = M.HALF, Z = 5 }, ROT0, 0, false, NOIGN, 0, hit, true, C1, C2, 0)
     if r ~= true then return VOID end
     if (tonumber(hit.Time) or 1) <= 0.0001 then return WALL end
     local ip = hit.ImpactPoint
@@ -212,18 +214,20 @@ local function ensure(world)
     return true
 end
 
+M.cv_out = { {}, {}, {} }
 -- canvas on a render target. UE4SS 3.0.1 writes the out parameters shifted: Canvas AND Size land in the 1st
 -- table, the Context in the 2nd, nothing in the 3rd (checked in Chapter 3). Three DIFFERENT tables: the old
 -- "cv, {}, cv" (one table twice) failed now and then with "Ref was not table" - an error pcall can't catch.
 -- End gets an empty context (a table with the RenderTarget object can't be passed back): it flushes the
 -- canvas, as before.
 local function canvas_begin(world, rt)
-    local a, b, c = {}, {}, {}
-    KRL:BeginDrawCanvasToRenderTarget(world, rt, a, b, c)
-    return a.Canvas
+    local o = M.cv_out                                       -- (ch3 12-24: always the same three, emptied: UE4SS keeps every out table for ever)
+    for i = 1, 3 do for k in pairs(o[i]) do o[i][k] = nil end end
+    KRL:BeginDrawCanvasToRenderTarget(world, rt, o[1], o[2], o[3])
+    return o[1].Canvas
 end
 local function canvas_end(world)
-    KRL:EndDrawCanvasToRenderTarget(world, {})
+    KRL:EndDrawCanvasToRenderTarget(world, POUT())
 end
 
 -- atlas placement / rebuild ------------------------------------------------------------------------------
@@ -321,9 +325,9 @@ local function update_floor(pawn, me, m, t)
         end)
         M.falling = falling == true
         if not falling then
-            local hit = {}
+            local hit = POUT()
             local r = KSL:LineTraceSingle(pawn, { X = me.X, Y = me.Y, Z = me.Z }, { X = me.X, Y = me.Y, Z = me.Z - 300 },
-                0, false, {}, 0, hit, true, C1, C2, 0)
+                0, false, NOIGN, 0, hit, true, C1, C2, 0)
             if r == true and hit.ImpactPoint then M.ground = tonumber(hit.ImpactPoint.Z) end
         end
     end

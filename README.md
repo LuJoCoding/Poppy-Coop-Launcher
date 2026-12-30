@@ -168,6 +168,16 @@ Developed with the help of AI (Claude).
 
 ## Changelog
 
+### 1.9.2
+- **Around 150 sync bugs got fixed** - doors, levers, puzzles, minigames, tapes, batteries, checkpoints. The full list is in FIXED_SYNC_BUGS_1.9.2.md.
+- **Chapter 2 is the big one** - Musical Memory, Whack-a-Wuggy, Barry's cart, PJ, the Molding Room, Mommy's chase and the train are now one game for all of you.
+- **Chapter 1** - Storage can't get stuck any more, puzzle doors open for everyone and Load Game keeps your progress.
+- **Chapter 3** - phone calls, tapes, DogDay, the Office, keys, batteries and cable cars are shared properly.
+- **Chapter 5** - doors, scanners, levers, keypads and the story steps really work for your friends, and F6 takes you to a friend in another level.
+- **Internet dropouts** - a short one no longer breaks your session, and doors are not swapped afterwards.
+- **Fewer crashes** - the random crash after a respawn, the freeze after loading in Chapter 1 and the memory that kept filling up are fixed.
+- **Launcher** - proper text boxes with copy and paste, fits on small screens, safer updates, finds Chapter 2 in Steam's shared folder.
+
 ### 1.9.1
 - **Fewer crashes** - found and fixed a crash in UE4SS itself (the mod loader) that could hit at any moment in Chapters 1-3.
 - **Chapter 3: CatNap chase in the GPZ** - when it starts for one of you, the real chase now starts for the other one too.

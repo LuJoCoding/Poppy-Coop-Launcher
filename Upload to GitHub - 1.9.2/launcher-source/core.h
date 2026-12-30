@@ -23,7 +23,7 @@
 #ifndef MOD_VERSION
 #define MOD_VERSION L"0.0.0"
 #endif
-#define LAUNCHER_VERSION L"3.0"
+#define LAUNCHER_VERSION L"1.9.2"   // the release (update check); MOD_VERSION = the embedded mod scripts
 // Online features that need the poppycoop-api worker (tools/api-worker): automatic crash reports and the
 // friends system. Off until the worker is deployed - then build with FEATURE_ONLINE 1 (or -DFEATURE_ONLINE=1).
 #ifndef FEATURE_ONLINE
@@ -42,6 +42,7 @@ enum {
     RES_CH3 = 124,      // Chapter 3 world sync script (coop_ch3.lua)
     RES_MAP3 = 125,     // Chapter 3 map picture (coop_map3.lua: baked colour maps, explored floor plan as fallback)
     RES_FIG3 = 126,     // Chapter 3 friend figure (coop_fig3.lua: Chapter-2-style toy figure with the GrabPack)
+    RES_CH5W = 128,     // Chapter 5 world sync core (coop_ch5w.lua: doors, power, puzzle parts, carried things)
     RES_BOSS3 = 127     // 1.8.8: Chapter 3 shared monsters (coop_boss3.lua: teddy statue, Miss Delight, CatNap fight)
     // 130+: Chapter 3 baked map pictures (mod/maps3, listed by build.sh in build/maps3_res.h)
 };
@@ -116,7 +117,13 @@ static bool write_file(const std::wstring& p, const void* data, size_t n) {
     bool ok = n == 0 || WriteFile(h, data, (DWORD)n, &put, nullptr);
     CloseHandle(h);
     if (!ok || put != n) { DeleteFileW(tmp.c_str()); return false; }
-    if (!MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING)) { DeleteFileW(tmp.c_str()); return false; }
+    for (int i = 0; !MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING); i++) {
+        DWORD a = GetFileAttributesW(p.c_str());
+        if (a != INVALID_FILE_ATTRIBUTES && a & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(p.c_str(), a & ~FILE_ATTRIBUTE_READONLY);   // (copied from a backup)
+        else if (i >= 4) { DeleteFileW(tmp.c_str()); return false; }
+        else Sleep(50);                                 // (a virus scanner / OneDrive has it open for a moment)
+        if (i > 8) { DeleteFileW(tmp.c_str()); return false; }
+    }
     return true;
 }
 static bool write_text(const std::wstring& p, const std::wstring& text) {
@@ -146,11 +153,25 @@ static void ini_init() {
     }
 }
 static std::wstring ini_get(const wchar_t* sec, const wchar_t* key, const wchar_t* def = L"") {
-    wchar_t buf[2048];
-    GetPrivateProfileStringW(sec, key, def, buf, 2048, g_ini.c_str());
-    return buf;
+    std::vector<wchar_t> buf(2048);
+    while (GetPrivateProfileStringW(sec, key, def, buf.data(), (DWORD)buf.size(), g_ini.c_str()) == buf.size() - 1 && buf.size() < 65536) buf.resize(buf.size() * 4);   // (cut off: a long friend list)
+    return buf.data();
+}
+// Windows keeps an ini file in the PC's code page: other letters in a folder name would become "?" and the folder is gone at
+// the next start. The file is only turned into Unicode (which the same functions read) when such a value comes.
+static void ini_unicode() {
+    std::string s;
+    if (read_file(g_ini, s) && s.size() >= 2 && (unsigned char)s[0] == 0xFF && (unsigned char)s[1] == 0xFE) return;
+    int n = s.empty() ? 0 : MultiByteToWideChar(CP_ACP, 0, s.data(), (int)s.size(), nullptr, 0);
+    std::wstring w((size_t)n + 1, 0xFEFF);
+    if (n) MultiByteToWideChar(CP_ACP, 0, s.data(), (int)s.size(), &w[1], n);
+    WritePrivateProfileStringW(nullptr, nullptr, nullptr, g_ini.c_str());       // (Windows' own copy of the file is written first)
+    write_file(g_ini, w.data(), w.size() * sizeof(wchar_t));
 }
 static void ini_set(const wchar_t* sec, const wchar_t* key, const std::wstring& v) {
+    BOOL bad = FALSE;
+    if (!v.empty()) WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, v.c_str(), (int)v.size(), nullptr, 0, nullptr, &bad);
+    if (bad) ini_unicode();
     WritePrivateProfileStringW(sec, key, v.c_str(), g_ini.c_str());
 }
 
@@ -348,11 +369,12 @@ static DirState check_dir(const Chapter& c, const std::wstring& dir) {
     if (!c.needs_ue5) return DirState::Ok;
     std::wstring v = product_version(dir + L"\\" + c.proj + L"\\Binaries\\Win64\\" + c.shipping);
     if (v.empty()) return DirState::OkUnknownVersion;
-    if (v[0] == L'4') return DirState::OldVersion;
+    if (v[0] == L'4' || v.find(L"UE4") != std::wstring::npos) return DirState::OldVersion;   // "++UE4+Release-4.27-CL-..."
     return DirState::Ok;
 }
 
-static bool dir_usable(DirState s) { return s == DirState::Ok || s == DirState::OkUnknownVersion; }
+// OldVersion = Chapter 1 on Unreal Engine 4: playable, the launcher only points to 1.3
+static bool dir_usable(DirState s) { return s == DirState::Ok || s == DirState::OkUnknownVersion || s == DirState::OldVersion; }
 
 // ------------------------------------------------------------------ automatic game detection
 // Linux path -> the Wine/Proton drive Z: path ("/home/x" -> "Z:\home\x")
@@ -444,14 +466,14 @@ static std::vector<Cand> game_candidates(const Chapter& c) {
             do {
                 if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
                 std::wstring dd = app_dir + L"\\" + fd.cFileName;
-                cands.push_back({ dd, L"Steam download folder (downpatch)", true });
-                for (auto& sub : inside) cands.push_back({ dd + L"\\" + sub, L"Steam download folder (downpatch)", true });
+                cands.push_back({ dd, L"Steam console download folder", true });
+                for (auto& sub : inside) cands.push_back({ dd + L"\\" + sub, L"Steam console download folder", true });
                 any = true;
             }
             while (FindNextFileW(h, &fd));
             FindClose(h);
         }
-        if (!any) cands.push_back({ app_dir + L"\\" + depot, L"Steam download folder (downpatch)", true });
+        if (!any) cands.push_back({ app_dir + L"\\" + depot, L"Steam console download folder", true });
     };
     for (auto& r : roots) {
         if (!*c.appid) break;
@@ -462,6 +484,7 @@ static std::vector<Cand> game_candidates(const Chapter& c) {
     // (seen: Poppy Playtime\Chapter5\ch5_pro, Poppy Playtime\PoppyPlaytime_Chapter3\Playtime_Chapter3)
     for (auto& l : libs) {
         cands.push_back({ l + L"\\steamapps\\common\\" + c.steam_folder, L"Steam library", false });
+        if (c.num == 2) cands.push_back({ l + L"\\steamapps\\common\\Poppy Playtime", L"Steam library", false });   // (WindowsNoEditor, next to Chapter 1)
         for (auto& sub : inside) cands.push_back({ l + L"\\steamapps\\common\\Poppy Playtime\\" + sub, L"Steam library", false });
         if (*c.appid) add_depots(l + L"\\steamapps\\content\\app_" + c.appid);
     }
@@ -523,7 +546,7 @@ static Detect detect_game(const Chapter& c) {
         if (!dir_exists(cand.dir)) continue;
         std::wstring d = normalize_dir(c, cand.dir);
         DirState st = check_dir(c, d);
-        if (dir_usable(st)) return { Found::Ok, d, cand.where };
+        if (st == DirState::Ok || st == DirState::OkUnknownVersion) return { Found::Ok, d, cand.where };   // 1.3 before 1.2
         if (st == DirState::OldVersion && best.what == Found::Nothing) best = { Found::OldVersion, d, cand.where };
     }
     return best;
@@ -611,14 +634,33 @@ static void chapter_save_settings(const Chapter& c) {
 }
 
 // ------------------------------------------------------------------ install state
+// Two builds can have the same version number (test builds, the release after them): without this the mod of the first one
+// stayed in the game folder. A number made of the scripts in this exe, written to build.txt by the install.
+static std::wstring mod_build() {
+    static std::wstring id;
+    if (!id.empty()) return id;
+    unsigned long long h = 14695981039346656037ULL;
+    for (int r : { RES_MAIN, RES_WORLD, RES_EXTRA, RES_CH5, RES_CH5W, RES_CH3, RES_MAP3, RES_FIG3, RES_BOSS3, RES_NET, RES_COLORS,
+                    RES_DWMAPI, RES_DWMAPI_56, RES_UE4SS_INI, RES_UE4SS_INI_56, RES_UE4SS, RES_UE4SS_56 }) {
+        const void* d = nullptr; DWORD n = 0;
+        if (!load_res(r, &d, &n)) continue;
+        const unsigned char* p = (const unsigned char*)d;
+        if (n > 4000000) { h = (h ^ n) * 1099511628211ULL; p += n / 2; n = 65536; }      // (UE4SS.dll, 20 MB: only its size and a piece)
+        for (DWORD i = 0; i < n; i++) h = (h ^ p[i]) * 1099511628211ULL;
+    }
+    wchar_t b[24]; swprintf(b, 24, L"%016llx", h);
+    return id = b;
+}
 static std::wstring installed_version(const Chapter& c) {
     std::string v;
     if (c.dir.empty() || !read_file(mod_dir(c) + L"\\version.txt", v)) return L"";
     if (!file_exists(bin_dir(c) + L"\\dwmapi.dll") || !file_exists(bin_dir(c) + L"\\ue4ss\\UE4SS.dll")
         || !file_exists(mod_dir(c) + L"\\Scripts\\main.lua")) return L"";
     if (c.num == 3 && !file_exists(mod_dir(c) + L"\\maps3\\index.txt")) return L"";   // 1.8.0: map pictures missing
-
-    return trim(wide(v));
+    std::wstring ver = trim(wide(v));
+    std::string b;
+    if (ver == MOD_VERSION && (!read_file(mod_dir(c) + L"\\build.txt", b) || trim(wide(b)) != mod_build())) ver += L"-old";
+    return ver;
 }
 static bool up_to_date(const Chapter& c) { return installed_version(c) == MOD_VERSION; }
 
@@ -639,6 +681,7 @@ static std::vector<InstallItem> install_items(const Chapter& c) {
         { L"ue4ss\\Mods\\PoppyCoop\\Scripts\\coop_world.lua", RES_WORLD, false },
         { L"ue4ss\\Mods\\PoppyCoop\\Scripts\\coop_extra.lua", RES_EXTRA, false },
         { L"ue4ss\\Mods\\PoppyCoop\\Scripts\\coop_ch5.lua", RES_CH5, false },      // (does nothing outside Chapter 5)
+        { L"ue4ss\\Mods\\PoppyCoop\\Scripts\\coop_ch5w.lua", RES_CH5W, false },    // (does nothing outside Chapter 5)
         { L"ue4ss\\Mods\\PoppyCoop\\Scripts\\coop_ch3.lua", RES_CH3, false },      // (does nothing outside Chapter 3)
         { L"ue4ss\\Mods\\PoppyCoop\\Scripts\\coop_map3.lua", RES_MAP3, false },    // (does nothing outside Chapter 3)
         { L"ue4ss\\Mods\\PoppyCoop\\Scripts\\coop_fig3.lua", RES_FIG3, false },    // (does nothing outside Chapter 3)
@@ -782,7 +825,11 @@ static int running_count(const Chapter& c) {
     return n;
 }
 
-static bool via_steam(const Chapter& c) { return lower(c.dir).find(L"\\steamapps\\common\\") != std::wstring::npos; }
+// (Chapter 2 in Steam's shared "Poppy Playtime" folder is only an add-on there: steam://rungameid/1817490 starts nothing)
+static bool via_steam(const Chapter& c) {
+    const std::wstring d = lower(c.dir) + L"\\";
+    return d.find(L"\\steamapps\\common\\") != std::wstring::npos && !(c.num == 2 && d.find(L"\\steamapps\\common\\poppy playtime\\") != std::wstring::npos);
+}
 
 // window > 0: another game window on this PC (Nucleus Co-op / split screen) - started directly with its own
 // name / colour / room in the environment (the mod reads POPPYCOOP_NAME / _COLOR / _ROOM / _INSTANCE)
@@ -1111,19 +1158,23 @@ static bool http_download(const std::wstring& url, const std::wstring& file) {
     if (q && WinHttpSendRequest(q, nullptr, 0, nullptr, 0, 0, 0) && WinHttpReceiveResponse(q, nullptr)) {
         DWORD code = 0, sz = sizeof code;
         WinHttpQueryHeaders(q, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &code, &sz, nullptr);
+        DWORD len = 0; sz = sizeof len;                 // (0 = not said)
+        if (!WinHttpQueryHeaders(q, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &len, &sz, nullptr)) len = 0;
         HANDLE f = code == 200 ? CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr) : INVALID_HANDLE_VALUE;
         if (f != INVALID_HANDLE_VALUE) {
             char buf[65536];
             DWORD n = 0, w = 0;
             unsigned long long total = 0;
             ok = true;
-            while (WinHttpReadData(q, buf, sizeof buf, &n) && n > 0) {
+            for (;;) {
+                if (!WinHttpReadData(q, buf, sizeof buf, &n)) { ok = false; break; }       // the connection broke: half an exe is no update
+                if (!n) break;
                 if (!WriteFile(f, buf, n, &w, nullptr) || w != n) { ok = false; break; }
                 total += n;
                 if (total > 200ull * 1024 * 1024) { ok = false; break; }
             }
             CloseHandle(f);
-            if (total < 1024 * 1024) ok = false;       // the real zip is several MB
+            if (total < 1024 * 1024 || (len && total != len)) ok = false;       // the real zip is several MB
         }
     }
     if (q) WinHttpCloseHandle(q);
@@ -1185,10 +1236,14 @@ static std::wstring self_update(const std::wstring& zip_url, const std::wstring&
         DeleteFileW(neu.c_str());
         if (!exe_from_zip(zip_url, dir, sys, neu, src)) return L"";
     }
-    std::wstring me = self, old = me + L".old";
+    std::wstring me = self, old = me + L".old", fresh = me + L".new";
+    // the new exe is completely there before the old one is touched (57 MB: a launcher closed meanwhile left none at all)
+    if (!CopyFileW(neu.c_str(), fresh.c_str(), FALSE)) { DeleteFileW(fresh.c_str()); return L""; }
     DeleteFileW(old.c_str());
-    if (!MoveFileExW(me.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) return L"";
-    if (!CopyFileW(neu.c_str(), me.c_str(), FALSE)) { MoveFileExW(old.c_str(), me.c_str(), MOVEFILE_REPLACE_EXISTING); return L""; }
+    if (!MoveFileExW(me.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) { DeleteFileW(fresh.c_str()); return L""; }
+    bool in = false;
+    for (int i = 0; i < 20 && !(in = MoveFileExW(fresh.c_str(), me.c_str(), MOVEFILE_REPLACE_EXISTING)); i++) Sleep(100);      // (a virus scanner looks at it first)
+    if (!in) { MoveFileExW(old.c_str(), me.c_str(), MOVEFILE_REPLACE_EXISTING); DeleteFileW(fresh.c_str()); return L""; }
     // the readmes next to the exe too
     std::wstring folder = me.substr(0, me.find_last_of(L"\\") + 1);
     for (const wchar_t* f : { L"README_PLAYERS.txt", L"LIESMICH.txt" }) CopyFileW((src + L"\\" + f).c_str(), (folder + f).c_str(), FALSE);

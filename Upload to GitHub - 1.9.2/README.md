@@ -7,7 +7,7 @@ It's free to play, with no account needed. You just need the launcher.
 
 ## Download
 
-Download **`PoppyCoop_Launcher_1.9.1.zip`**
+Download **`PoppyCoop_Launcher_1.9.2.zip`**
 from this folder (or from Releases), unzip it, and run **`PoppyCoopLauncher.exe`**.
 
 Windows may show "Windows protected your PC" because the launcher isn't signed:
@@ -112,6 +112,16 @@ puzzle steps, inventory, item pickups, moving parts with sane values). Anything 
 - Rule of thumb: no engine errors in normal play. Each error leaks memory in UE4SS 3.0.1 and eventually crashes the game.
 
 ## Changelog
+
+### 1.9.2
+- **Around 150 sync bugs got fixed** - doors, levers, puzzles, minigames, tapes, batteries, checkpoints. The full list is in FIXED_SYNC_BUGS_1.9.2.md.
+- **Chapter 2 is the big one** - Musical Memory, Whack-a-Wuggy, Barry's cart, PJ, the Molding Room, Mommy's chase and the train are now one game for all of you.
+- **Chapter 1** - Storage can't get stuck any more, puzzle doors open for everyone and Load Game keeps your progress.
+- **Chapter 3** - phone calls, tapes, DogDay, the Office, keys, batteries and cable cars are shared properly.
+- **Chapter 5** - doors, scanners, levers, keypads and the story steps really work for your friends, and F6 takes you to a friend in another level.
+- **Internet dropouts** - a short one no longer breaks your session, and doors are not swapped afterwards.
+- **Fewer crashes** - the random crash after a respawn, the freeze after loading in Chapter 1 and the memory that kept filling up are fixed.
+- **Launcher** - proper text boxes with copy and paste, fits on small screens, safer updates, finds Chapter 2 in Steam's shared folder.
 
 ### 1.9.1
 - **Fewer crashes** - found and fixed a crash in UE4SS itself (the mod loader) that could hit at any moment in Chapters 1-3.

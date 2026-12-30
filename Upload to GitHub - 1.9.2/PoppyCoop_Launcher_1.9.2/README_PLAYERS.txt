@@ -1,6 +1,9 @@
 POPPY PLAYTIME CO-OP - LAUNCHER 1.5.9 (Chapter 1 + 2, Chapter 3-5 experimental)
 =====================================================
 
+1.9.2, Chapter 1: co-op works best with version 1.3. On the Unreal Engine 4 version you can still play, and the
+launcher shows how to get 1.3 through the Steam console.
+
 Unofficial PoppyCoop Launcher 3.0 (fan mod, not by Mob Entertainment).
 New compared to the original:
 - New launcher: you no longer have to set up Chapter 1 to play Chapter 2 - the setup (game folder,

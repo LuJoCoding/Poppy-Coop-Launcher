@@ -11,8 +11,30 @@
   Config: Mods/PoppyCoop/config.txt   (mode=host|join|off, host_ip, port, name)
   Console (F10):  coop_status | coop_host [name] | coop_join <ip[:port]> [name] | coop_off
 ]]
+_G.POUT = _G.POUT or (function() local t = {} return function() for k in pairs(t) do t[k] = nil end return t end end)()   -- out table for engine calls: UE4SS keeps every table it is given (2.9 KB each, for ever) - always the same one
+-- (12-30, LIVE: Chapter 5's friend figure failed) UE4SS names the fields of a struct as the engine spells them, and the engine keeps the spelling it
+-- met first: there FName("Pitch") reads "pitch", so r.Pitch was nil and a { Pitch = .. } was dropped. ROT(p, y, r) = a rotation for an engine call
+-- (both spellings), ROTIN(r) = one the engine returned, with our names. World:SpawnActor is UE4SS's own and compares with "Pitch": plain tables there.
+_G.FIELDS = (function()                              -- the struct fields we use that are spelled differently in this game: ours -> the engine's
+    local o = {}
+    for n in ("X Y Z W Pitch Yaw Roll R G B A Rotation Translation Scale3D ImpactPoint Time Left Top Right Bottom KeyName TagName Name Association Index SpecifiedColor Size Value SizeRule OutlineSize TypefaceFontName PackageName AssetName ObjectPath"):gmatch("%S+") do
+        local ok, s = pcall(function() return FName(n):ToString() end)
+        if ok and type(s) == "string" and s ~= n and s:lower() == n:lower() then o[n] = s end
+    end
+    return o
+end)()
+_G.ROT, _G.ROTIN = (function(F)
+    local p, y, r = F.Pitch or "Pitch", F.Yaw or "Yaw", F.Roll or "Roll"
+    if p == "Pitch" and y == "Yaw" and r == "Roll" then
+        return function(a, b, c) return { Pitch = a, Yaw = b, Roll = c } end, function(t) return t end
+    end
+    return function(a, b, c) return { Pitch = a, Yaw = b, Roll = c, [p] = a, [y] = b, [r] = c } end, function(t)
+        if type(t) == "table" then t.Pitch, t.Yaw, t.Roll = t.Pitch or t[p], t.Yaw or t[y], t.Roll or t[r] end
+        return t
+    end
+end)(_G.FIELDS)
 
-local VERSION = "1.9.1"   -- 1.8.9: Counselor's Office CatNap battery sequence shared, F6 area route (no Dome<->area ping-pong, story-only areas), map render targets outside the world (world-leak crash); 1.8.8: playtest fixes (crashes CH1-3, CH3 sync: scanners, batteries, toy cars, turrets, poles, teddy, Miss Delight, hand switch, battery hand); 1.8.0: CH3 checkpoints by story order (higher id = further), map auto brightness no longer reads pixels every capture (CH1/CH2 lag spikes), CH3 friend figure parts set only when moved, crash report version/log; 1.7.9: launcher map options (map_hz, map_res), 60 fps limit removed; 1.7.8: minimap (radar, key N, launcher switch), friend-frozen message, failed hooks never retried (UE4SS stack); 1.7.7: CH2 freezes (hooks spread, fewer), levers, button presses, catch-up kept at start, out-of-bounds, broken settings save, light repair; 1.7.5: Chapter 5 world sync (MushyMeow: levers, valves, scanners, doors, story progress), friend figures + colours in CH3-5, call param-count check, census speed-up; 1.7.4: CH1 tapes + VHS players shared, two-hand scanners, settings check with friends, start banner, F6 debounce; 1.7.3: CH1 power puzzles live only (teleport back), MAF levers pulled, hallway+storage loaded for friends, bg_levels off in CH1; 1.7.2: launcher update list, friends invite + direct join; 1.7.1: CH1 area loading shared again, Huggy chase start local, load-time level events not shared (teleports), breakers (blue + inventory), pickups verified; 1.7.0: CH1 MAF tubes, no door-close/streaming sharing, spawned pickups, team hands, flashlight key F, local host auto-join, crouch figure, world-reload crash; 1.6.9: CH1 Load Game -> team checkpoint, breaker colours, Huggy key + pickups gone for all (also speedrun), MAF vent door; CH2 hook crash fix; 1.6.8: CH1 Storage breakers synced (layout + pickups), GrabPack box not synced; 1.6.7: CH1 crash at the Steam Hallway (Storage loading): level slots by path, assets re-found; 1.6.6: CH1 power room short circuit + power puzzle sync, stale part crash; 1.6.5: CH1 crash on area streaming, scanner sync with power, New Game resets poses, CH2 furnace doors; 1.6.4: crash fixes on level changes, CH1 hand scanners live, code door, New Game; 1.5.6: Chapter 1 speedrun mode, shared checkpoints (Load Game -> furthest), keys and doors fixed; 1.5.5: merge of 1.5.0 (ch3-5 experimental, several games per PC) with chat menu/text boxes/solid friends/commands; 1.4.9: status key F11 (F10 is the console); 1.4.8: level-script lever sync, checkpoint follow, census perf, CH2 hand pose; 1.4.1: scan performance; 1.4.0: Launcher 3, CH2 props/minigames; 1.3.5: Chapter 1 pose/puzzle sync, crash fixes for streamed-out levels
+local VERSION = "1.9.2"   -- 1.9.2: sync, crash and freeze fixes for all chapters (list: FIXED_SYNC_BUGS_1.9.2.md); 1.9.5: merged with MushyMeow's Chapter 5 line (M = Mushy's own version numbers, based on our 1.8.7); M1.9.4: CH5 fight guard only counts the games undoing each other (own lever/button use no longer stops syncing), teleport holds longer on each retry, net poll timing split; M1.9.3: CH5 softlocks (Lily's section): story flags off by default (opt-in sync_story=true: no sequence/do-once/fired flags, no removals, not re-applied after reloads), puzzle/event managers + items not synced, flip-flop guard; M1.9.2: CH5 story tags really shared (GrantGameTag takes 3 parameters - every call failed with an engine error), level streaming tags not shared, sync read spread over 4 frames, unwanted objects skipped before engine calls, hands only moved when the arm moves; M1.9.1: CH5 items no longer vanish (only the one copy a friend picks up is removed, nothing after loads), items shown by events appear for everyone; M1.9.0: CH5 teleport holds you until the floor is there (no more falling through after F6), no false "older mod version" warning while a friend loads, no "0 left" after a rejoin; M1.8.9: CH5 shared checkpoints (furthest level wins, never backwards), CH5 puzzle/event objects synced; M1.8.8: CH5 crash with the GrabPack hands on friends' figures (after level loads); 1.9.2: blue battery no longer doubled, CatNap hatch shown moving; 1.8.9: Counselor's Office CatNap battery sequence shared, F6 area route (no Dome<->area ping-pong, story-only areas), map render targets outside the world (world-leak crash); 1.8.8: playtest fixes (crashes CH1-3, CH3 sync: scanners, batteries, toy cars, turrets, poles, teddy, Miss Delight, hand switch, battery hand); 1.8.0: CH3 checkpoints by story order (higher id = further), map auto brightness no longer reads pixels every capture (CH1/CH2 lag spikes), CH3 friend figure parts set only when moved, crash report version/log; 1.7.9: launcher map options (map_hz, map_res), 60 fps limit removed; 1.7.8: minimap (radar, key N, launcher switch), friend-frozen message, failed hooks never retried (UE4SS stack); 1.7.7: CH2 freezes (hooks spread, fewer), levers, button presses, catch-up kept at start, out-of-bounds, broken settings save, light repair; 1.7.5: Chapter 5 world sync (MushyMeow: levers, valves, scanners, doors, story progress), friend figures + colours in CH3-5, call param-count check, census speed-up; 1.7.4: CH1 tapes + VHS players shared, two-hand scanners, settings check with friends, start banner, F6 debounce; 1.7.3: CH1 power puzzles live only (teleport back), MAF levers pulled, hallway+storage loaded for friends, bg_levels off in CH1; 1.7.2: launcher update list, friends invite + direct join; 1.7.1: CH1 area loading shared again, Huggy chase start local, load-time level events not shared (teleports), breakers (blue + inventory), pickups verified; 1.7.0: CH1 MAF tubes, no door-close/streaming sharing, spawned pickups, team hands, flashlight key F, local host auto-join, crouch figure, world-reload crash; 1.6.9: CH1 Load Game -> team checkpoint, breaker colours, Huggy key + pickups gone for all (also speedrun), MAF vent door; CH2 hook crash fix; 1.6.8: CH1 Storage breakers synced (layout + pickups), GrabPack box not synced; 1.6.7: CH1 crash at the Steam Hallway (Storage loading): level slots by path, assets re-found; 1.6.6: CH1 power room short circuit + power puzzle sync, stale part crash; 1.6.5: CH1 crash on area streaming, scanner sync with power, New Game resets poses, CH2 furnace doors; 1.6.4: crash fixes on level changes, CH1 hand scanners live, code door, New Game; 1.5.6: Chapter 1 speedrun mode, shared checkpoints (Load Game -> furthest), keys and doors fixed; 1.5.5: merge of 1.5.0 (ch3-5 experimental, several games per PC) with chat menu/text boxes/solid friends/commands; 1.4.9: status key F11 (F10 is the console); 1.4.8: level-script lever sync, checkpoint follow, census perf, CH2 hand pose; 1.4.1: scan performance; 1.4.0: Launcher 3, CH2 props/minigames; 1.3.5: Chapter 1 pose/puzzle sync, crash fixes for streamed-out levels
 local UEHelpers = require("UEHelpers")
 
 -- Crash fix (2026-11-16): UE4SS's UEHelpers caches the PlayerController across level loads and then calls
@@ -121,7 +143,9 @@ local function valid(o)
 end
 local function try(f, ...)
     local ok, r = pcall(f, ...)
-    if not ok then return nil, r end
+    if not ok then
+        return nil, r
+    end
     return r
 end
 
@@ -277,7 +301,10 @@ local function net_close()
     if Net.up then pcall(function() Net.up:close() end) end
     if Net.down then pcall(function() Net.down:close() end) end
     Net.up, Net.down, Net.connected = nil, nil, false
+    Net.inq = nil          -- (lines left from a broken-off poll must not run after a reconnect with old ids)
+    Net.back, Net.back_s = nil, nil      -- (modreview 12-23: nor what the menu kept: after a room switch the old room's players + events ran in the new one)
 end
+Net.close = net_close
 
 -- Which chapter is this? Chapter 2's project folder is "Playtime_Prototype4" (Chapter 1: "Poppy_Playtime").
 -- Rooms are kept per chapter, so "public" in Chapter 2 never mixes with "public" in Chapter 1.
@@ -451,6 +478,8 @@ local function late_run()
     local c0 = os.clock()
     Late.at = c0
     if Late.stuck then Late.stuck = false; log("late queue: running again") end
+    -- 1.9.6: a friend's replayed game calls first (coop_world P.apply_drain - they ran before the late jobs until now)
+    if Late.first then crumb("late first"); local ok, err = pcall(Late.first); if not ok then log("late first: %s", tostring(err)) end end
     local jobs = Late.jobs
     Late.jobs = {}
     for _, j in ipairs(jobs) do
@@ -502,11 +531,68 @@ local function late_hook()
     log("late queue (crosshair tick): %s", ok and "on" or ("FAILED " .. tostring(err)))
 end
 
+-- (modreview 12-23) our own connection broke and came back: we get a new id and a "J" line for everybody, as if they had just joined. What we
+-- remember from before the break is older than theirs: Coop.news(t) = may a join handler send what we know since t? (true for real newcomers)
+-- (net 12-23, measured with the real helper: Net.Back) the helper notices a break only after ~10 s. Connection closed: the others see us leave and join.
+-- Connection only silent > 10 s (wifi): they never see it and go on counting their messages, our helper starts at 1 again: we get NO reliable line any
+-- more until the helper is started again. So: what our joins send waits until a friend's first reliable line; only figures for 4 s = new helper.
+Net.Back = { seen = {}, ran = {}, held = {}, tries = 0 }
+function Net.id_change(old)
+    local B = Net.Back
+    if old >= 0 then
+        if not B.relink then Net.lost_from, B.tries = Net.heard or -100, 0 end      -- (nothing we did after the last sign of life may have reached them)
+        B.on, B.held, B.s, B.relink = nil, {}, nil, nil
+        if not B.told and _G.PoppyCoop and _G.PoppyCoop.popup then B.told = true; pcall(_G.PoppyCoop.popup, "Connection lost - reconnecting...", "warn") end
+    end
+    if Net.myid >= 0 and Net.lost_from then B.on, B.s = true, nil end
+end
+function Net.Back.join(id, name)                     -- a join line: true = wait with the join handlers
+    local B = Net.Back
+    local old = B.seen[name]
+    B.seen[name] = true
+    if id >= 900 then return false end
+    if not old then Net.push("D " .. id, "fresh 1") end      -- (we know nothing of what he did: see the "fresh" event)
+    if not (B.on and old) then return false end
+    B.held[#B.held + 1] = { id, name }
+    Net.push("D " .. id, "alive 1")
+    return true
+end
+function Net.Back.release()
+    local B, held = Net.Back, Net.Back.held
+    B.on, B.held, B.s, B.tries = nil, {}, nil, 0
+    if B.told and _G.PoppyCoop and _G.PoppyCoop.popup then pcall(_G.PoppyCoop.popup, "Reconnected", "join") end
+    B.told = nil
+    for _, h in ipairs(held) do
+        if Net.players[h[1]] and Net.players[h[1]].name == h[2] then
+            B.ran[h[1]], Net.old_friend = game_time, true
+            for _, f in ipairs(Handlers.join) do pcall(f, h[1], h[2]) end
+            Net.old_friend = nil
+        end
+    end
+end
+function Net.Back.tick()                             -- (from net_poll, all lines handled)
+    local B = Net.Back
+    if not (B.on and B.s) or game_time - B.s < 4 or not Net.connected then return end
+    if B.tries >= 3 then log("network: still no reliable line - giving up"); return B.release() end
+    B.tries = B.tries + 1
+    log("network: we see the friends move but nothing else arrives - starting the helper again (%d)", B.tries)
+    pcall(function() Net.up:write("QUIT\n"); Net.up:flush() end)
+    Net.close()
+    Net.quiet_leave = true
+    for id in pairs(Net.players) do for _, h in ipairs(Handlers.leave) do pcall(h, id) end end
+    Net.quiet_leave = nil
+    Net.players, Net.launched_at, Net.last_try, B.relink = {}, -100, -100, true
+    local old = Net.myid
+    Net.myid = -1
+    Net.id_change(old)
+end
 local function on_line(line)
     local k = line:sub(1, 1)
     if k == "I" then
         local id, st, np, rtt = line:match("^I (%-?%d+) (%S+) (%d+) (%-?%d+)")
+        local old = Net.myid
         Net.myid, Net.status, Net.npeers, Net.rtt = tonumber(id), st, tonumber(np), tonumber(rtt)
+        if Net.myid ~= old then Net.id_change(old) end
     elseif k == "S" then
         local id, payload = line:match("^S (%d+) (.*)$")
         id = tonumber(id)
@@ -516,10 +602,13 @@ local function on_line(line)
             local p = Net.players[id] or { name = "P" .. id }
             Net.players[id] = p
             p.state, p.state_time = payload, game_time
+            Net.heard = game_time
+            if Net.Back.on and not Net.Back.s and id < 900 then Net.Back.s = game_time end
         end
     elseif k == "R" then
         local id, payload = line:match("^R (%d+) (.*)$")
         id = tonumber(id)
+        if Net.Back.on and id and id < 900 then Net.Back.release() end
         local parts = { payload }
         if payload:sub(1, 5) == "bulk " then
             parts = {}
@@ -544,7 +633,9 @@ local function on_line(line)
         for oid, op in pairs(Net.players) do
             if oid ~= id and oid < 900 and op.name == name and game_time - (op.state_time or 0) > 3 then
                 log("%s rejoined (id %d -> %d): old figure removed", name, oid, id)
+                Net.quiet_leave = CHAPTER == 2        -- (no "left the game" message: they are back)
                 for _, h in ipairs(Handlers.leave) do pcall(h, oid) end
+                Net.quiet_leave = nil
                 Net.players[oid] = nil
                 Net.gone[oid] = game_time
             end
@@ -552,12 +643,19 @@ local function on_line(line)
         Net.players[id] = Net.players[id] or {}
         Net.players[id].name = name
         log("%s joined (id %d)", name, id)
+        if Net.Back.join(id, name) then return end
         for _, h in ipairs(Handlers.join) do pcall(h, id, name) end
     elseif k == "L" then
         local id = tonumber(line:match("^L (%d+)"))
         local p = Net.players[id]
-        log("%s left", p and p.name or tostring(id))
-        for _, h in ipairs(Handlers.leave) do pcall(h, id) end
+        -- 1.9.0: the old id of a player who already rejoined (removed above) leaves later: nothing to do
+        -- (it logged "0 left" and ran the leave handlers a second time)
+        if p then
+            log("%s left", p.name or tostring(id))
+            Net.quiet_leave = Net.myid < 0 or Net.quiet_l or nil         -- (modreview 12-23: the relay link broke at OUR end, the helper reports everybody as gone)
+            for _, h in ipairs(Handlers.leave) do pcall(h, id) end
+            Net.quiet_leave = nil
+        end
         Net.players[id] = nil
         if id then Net.gone[id] = game_time end
     end
@@ -569,7 +667,50 @@ end
 -- lost doors/levers/items for good. So messages are packed: consecutive messages to the same target go into
 -- one "bulk" message (up to BULK_BYTES, parts separated by \30), and at most BULK_PER_POLL go out per poll -
 -- the rest waits for the next poll, in order.
-Net.BULK_BYTES, Net.BULK_PER_POLL, Net.BULK_SEP = 1400, 3, "\30"     -- (main.lua is at Lua's 200-locals limit)
+-- 1.9.5: was 1400, but the helper silently cuts every reliable message (and the state line) at 1100 bytes - the
+-- last part of a full message arrived broken (a cut tag / id that was still applied). Nothing longer than
+-- BULK_BYTES is ever sent now: lists of entries are split between two entries, anything else that long is not
+-- sent at all (and logged) - a cut message is worse than none.
+Net.BULK_BYTES, Net.BULK_PER_POLL, Net.BULK_SEP = 1080, 3, "\30"     -- (main.lua is at Lua's 200-locals limit)
+Net.STATE_BYTES = 1090
+Net.SPLIT = { c3 = true, c5 = true }      -- kinds whose payload is "[!]entry;entry;...": may be split at a ";"
+-- queue one reliable line; head = "R" or "D <id>", body = "<kind> <payload>"
+function Net.push(head, body)
+    local max = Net.BULK_BYTES
+    if #body <= max then Net.outbox[#Net.outbox + 1] = head .. " " .. body; return true end
+    local kind, rest = body:match("^(%S+) (.*)$")
+    if kind and Net.SPLIT[kind] then
+        local pre = rest:sub(1, 1) == "!" and "!" or ""
+        local start = kind .. " " .. pre
+        local cur = nil
+        for e in rest:sub(#pre + 1):gmatch("[^;]+") do
+            if #start + #e > max then log("network: an entry of %d bytes (%s) is too long - not sent", #e, kind)
+            elseif cur and #cur + 1 + #e <= max then cur = cur .. ";" .. e
+            else
+                if cur then Net.outbox[#Net.outbox + 1] = head .. " " .. cur end
+                cur = start .. e
+            end
+        end
+        if cur then Net.outbox[#Net.outbox + 1] = head .. " " .. cur end
+        return true
+    end
+    Net.too_long = Net.too_long or {}
+    if not Net.too_long[kind or "?"] then
+        Net.too_long[kind or "?"] = true
+        log("network: a '%s' message of %d bytes is too long for the helper - not sent", tostring(kind), #body)
+    end
+    return false
+end
+-- the state line: whole tokens only (the helper would cut it in the middle of one)
+function Net.fit_state(s)
+    if #s <= Net.STATE_BYTES then return s end
+    local cut = s:sub(1, Net.STATE_BYTES + 1):match("^(.*) ") or ""
+    if game_time - (Net.state_cut_at or -100) > 60 then
+        Net.state_cut_at = game_time
+        log("network: state line of %d bytes shortened to %d", #s, #cut)
+    end
+    return cut
+end
 function Net.pack_outbox()
     local BULK_BYTES, BULK_PER_POLL, BULK_SEP = Net.BULK_BYTES, Net.BULK_PER_POLL, Net.BULK_SEP
     local out, i, n = {}, 1, #Net.outbox
@@ -577,10 +718,10 @@ function Net.pack_outbox()
         local line = Net.outbox[i]
         local head, body = line:match("^(R) (.*)$")
         if not head then head, body = line:match("^(D %d+) (.*)$") end
-        if not head or #line > BULK_BYTES or body:find(BULK_SEP, 1, true) then
+        if not head or #body + 5 > BULK_BYTES or body:find(BULK_SEP, 1, true) then
             out[#out + 1] = line; i = i + 1
         else
-            local parts, size = { body }, #body
+            local parts, size = { body }, #body + 5          -- (5 = "bulk ")
             i = i + 1
             while i <= n do
                 local l2 = Net.outbox[i]
@@ -600,12 +741,51 @@ function Net.pack_outbox()
     return out
 end
 
+-- (first 12-23, bug 29, LIVE: the mod's tick is the player's tick - in the main menu and during the intro tape of a New Game (a film of the
+-- menu's PlayMenu widget) there is none: nothing was read.) Game.menu_tick runs there from that widget's own Tick: what comes in
+-- waits, in order, for our level.
+function Net.menu_line(line, handle)
+    local k = line:sub(1, 1)
+    if k == "I" then return handle(line) end
+    if k == "S" then Net.back_s = Net.back_s or {}; Net.back_s[line:match("^S (%d+)") or "?"] = line; return end
+    Net.back = Net.back or {}
+    if #Net.back < 20000 then Net.back[#Net.back + 1] = line end
+end
+-- (net 12-23) lost and back between two polls: the answer has our id (never -1), "left" for EVERY friend and "joined" again; no round trip time measured yet
+function Net.hidden_loss(q)
+    local l, n, nm = {}, 0, nil
+    local rtt
+    for i = q.i, q.n do
+        local s = q[i]
+        local id = tonumber(s:match("^L (%d+)"))
+        if s:sub(1, 2) == "I " then rtt = tonumber(s:match("(%-?%d+)%s*$")); if s:find("^I %-1") then return false end end
+        if id and id < 900 and Net.players[id] then l[Net.players[id].name or ""] = 0; n = n + 1 end
+        nm = s:match("^J %d+ (.*)$")
+        if nm and l[nm] then l[nm] = 1 end
+    end
+    if n == 0 or (rtt or 0) >= 0 then return false end
+    for _, v in pairs(l) do if v == 0 then return false end end
+    for id in pairs(Net.players) do if id < 900 and l[Net.players[id].name or ""] == nil then return false end end
+    return true
+end
 -- One synchronous round trip with the helper. state_line may be nil.
 local function net_poll(state_line)
     if not Net.connected then return end
     local p0 = os.clock()
+    -- 1.9.6: the whole answer (up to ".") is read first, then handled. An engine error inside a handler (e.g. a
+    -- friend's event replayed with the wrong parameter count) is a UE4SS error that escapes pcall and aborts this
+    -- whole function: before, the rest of the answer stayed in the pipe and every later poll read the answer of
+    -- the poll before (one poll behind for the rest of the session), and the lines after the bad one were lost.
+    -- Now the unhandled lines wait in Net.inq and are handled on the next poll.
+    local q = Net.inq
+    if not q then q = { i = 1, n = 0 }; Net.inq = q end
+    if Net.back and not Net.menu then                 -- (what came in during the main menu / intro tape, in order: see Net.menu_line)
+        for _, l in ipairs(Net.back) do q.n = q.n + 1; q[q.n] = l end
+        for _, l in pairs(Net.back_s or {}) do q.n = q.n + 1; q[q.n] = l end
+        Net.back, Net.back_s = nil, nil
+    end
     local ok, err = pcall(function()
-        if state_line then Net.up:write("S ", state_line, "\n") end
+        if state_line then Net.up:write("S ", Net.fit_state(state_line), "\n") end
         for _, l in ipairs(Net.pack_outbox()) do Net.up:write(l, "\n") end
         Net.up:write("POLL\n")
         Net.up:flush()
@@ -613,13 +793,38 @@ local function net_poll(state_line)
             local line = Net.down:read("l")
             if line == nil then error("helper closed pipe") end
             if line == "." then break end
-            on_line(line)
+            -- a bulk line is split here: a part whose handler breaks off loses only itself, not the parts after it
+            local rid, bl = line:match("^R (%d+) bulk (.*)$")
+            if rid then
+                for part in (bl .. "\30"):gmatch("([^\30]*)\30") do q.n = q.n + 1; q[q.n] = "R " .. rid .. " " .. part end
+            else
+                q.n = q.n + 1
+                q[q.n] = line
+            end
         end
     end)
+    Net.handle_t, Net.lines_n = 0, 0
+    if Net.myid >= 0 and Net.hidden_loss(q) then local id = Net.myid; Net.myid = -1; Net.id_change(id); Net.myid = id; Net.id_change(-1); Net.quiet_l = true end
+    while q.i <= q.n do
+        local line = q[q.i]
+        q[q.i] = nil
+        q.i = q.i + 1
+        local h0 = os.clock()
+        local okl, errl = true, nil
+        if not Net.menu then okl, errl = pcall(on_line, line)
+        else okl, errl = pcall(Net.menu_line, line, on_line) end
+        if not okl then log("network line failed: %s", tostring(errl)) end
+        Net.handle_t, Net.lines_n = Net.handle_t + (os.clock() - h0), Net.lines_n + 1
+    end
+    q.i, q.n, Net.quiet_l = 1, 0, nil
     do   -- 1.7.7: a stalled helper blocks the game thread - make it visible
         local pd, P0 = os.clock() - p0, _G.PoppyCoop
         if P0 and P0.Perf and P0.Perf.sec then P0.Perf.sec.net = (P0.Perf.sec.net or 0) + pd end
-        if pd > 0.015 then log("slow: net poll %.1f ms", pd * 1000) end
+        -- 1.9.4: split into waiting for the helper and handling what came in (a steady ~16 ms once a second was
+        -- seen in Chapter 5: one Windows timer tick = the helper, more = the mod)
+        if pd > 0.015 then
+            log("slow: net poll %.1f ms (handling %d message(s): %.1f ms)", pd * 1000, Net.lines_n or 0, (Net.handle_t or 0) * 1000)
+        end
     end
     if not ok then
         log("helper link lost: %s", tostring(err))
@@ -627,15 +832,41 @@ local function net_poll(state_line)
         if P2 and P2.popup then pcall(P2.popup, "Connection lost - reconnecting...", "warn") end
         Net.was_lost = true
         net_close()
+        if Net.myid >= 0 then local old = Net.myid; Net.Back.told = true; Net.myid = -1; Net.id_change(old); Net.Back.told = nil end
+        Net.quiet_leave = CHAPTER == 2                -- (OUR link broke: the friends did not leave)
         for id in pairs(Net.players) do for _, h in ipairs(Handlers.leave) do pcall(h, id) end end
+        Net.quiet_leave = nil
         Net.players = {}
     end
+    Net.Back.tick()
 end
 
 -- public API for other modules
 local Coop = {}
-function Coop.send_event(kind, payload) Net.outbox[#Net.outbox + 1] = "R " .. kind .. (payload and (" " .. payload) or "") end
-function Coop.send_to(id, kind, payload) Net.outbox[#Net.outbox + 1] = ("D %d %s %s"):format(id, kind, payload or "") end
+function Coop.send_event(kind, payload) return Net.push("R", kind .. (payload and (" " .. payload) or "")) end
+function Coop.send_to(id, kind, payload) return Net.push(("D %d"):format(id), ("%s %s"):format(kind, payload or "")) end
+-- 1.9.5: list[i..n] as as many "<prefix>entry;entry;..." messages as needed: by BYTES (see Net.BULK_BYTES), and
+-- at most `count` entries each. to = player id or nil (everyone). An entry that is too long alone is skipped.
+function Coop.send_list(to, kind, prefix, list, i, n, count)
+    local max = Net.BULK_BYTES - #kind - 1 - #prefix
+    local cur, size = {}, 0
+    local function out()
+        if #cur == 0 then return end
+        local s = prefix .. table.concat(cur, ";")
+        if to then Coop.send_to(to, kind, s) else Coop.send_event(kind, s) end
+        cur, size = {}, 0
+    end
+    for k = i or 1, n or #list do
+        local e = list[k]
+        if #e > max then log("network: an entry of %d bytes (%s) is too long - not sent", #e, kind)
+        else
+            if #cur > 0 and (size + 1 + #e > max or #cur >= (count or 1000)) then out() end
+            size = size + #e + (#cur > 0 and 1 or 0)
+            cur[#cur + 1] = e
+        end
+    end
+    out()
+end
 function Coop.on(kind, fn) Handlers.event[kind] = fn end
 -- The "lead" (sends world history to late joiners): the host in host mode, or on a dedicated server
 -- the lowest player id in the room (the first to join; the next one takes over if they leave).
@@ -652,9 +883,49 @@ function Coop.is_host()
     return true
 end
 function Coop.active() return Net.connected and Net.myid >= 0 end
+function Coop.away() return Net.myid < 0 and Net.lost_from ~= nil end      -- (the link to the room is broken, the helper tries again: what we do now is remembered and sent when we are back)
+function Coop.news(t)
+    if not Net.old_friend or not Net.lost_from or _G.PoppyCoop.Resync then return true end
+    return t ~= nil and t >= Net.lost_from
+end
+function Coop.returned() return Net.old_friend == true and not _G.PoppyCoop.Resync end
+Coop.on("alive", function() end)                      -- (any reliable line will do: see Net.Back)
+Coop.on("fresh", function(from)                       -- he never met us: a newcomer or a restarted game. If we took him for somebody who knows everything: all of it now
+    local pl, P2 = Net.players[from], _G.PoppyCoop
+    if not pl or not Net.Back.ran[from] or game_time - Net.Back.ran[from] > 30 then return end
+    Net.Back.ran[from] = nil
+    P2.Resync = true
+    for _, h in ipairs(Handlers.join) do pcall(h, from, pl.name) end
+    P2.Resync = nil
+end)
 
 ------------------------------------------------------------------- game side
 local Game = { pc = nil, pawn = nil, map = "?", world = nil }
+
+function Game.menu_tick()                             -- (from PlayMenu_C:Tick, game thread; see Net.menu_line)
+    local t = os.clock()
+    local dt = t - (Game.menu_at or -100)
+    if dt < 0.05 or Config.mode == "off" or Game.loading then return end
+    Game.menu_at = t
+    game_time = game_time + math.min(dt, 0.25)
+    local pc = SafeUE.player_controller()
+    if not pc or try(function() return SafeUE.world():GetFName():ToString() end) ~= "MainMenu" then return end
+    Game.pc, Net.menu = pc, true
+    Game.chat_req = false                            -- (no chat in the menu)
+    local ok, err = pcall(function() net_try_connect(); net_poll(nil) end)
+    Net.menu = false
+    Game.pc = nil
+    if not ok and not Game.menu_err then Game.menu_err = true; log("menu tick: %s", tostring(err)) end
+end
+Game.MENU_FN = "/Game/Assets/Widgets/UISystems/MainMenuUI/PlayMenu.PlayMenu_C:Tick"
+function Game.menu_hook()                             -- (only from a game-thread hook: ClientRestart in the menu)
+    if CHAPTER ~= 2 or Game.menu_hooked then return end
+    local f = try(StaticFindObject, Game.MENU_FN)
+    if not valid(f) then return end
+    local ok, err = pcall(RegisterHook, Game.MENU_FN, function() Game.menu_tick() end)
+    Game.menu_hooked = true
+    log("network in the menu / intro tape: %s", ok and "on" or tostring(err))
+end
 
 local function refresh_player()
     local pc = SafeUE.player_controller()                -- fresh every time (crash fix)
@@ -683,7 +954,9 @@ local SenderCaps = {}
 -- (Chapter 3: off. There is no GrabpackHand class (its hands are WiredHand, shown by coop_extra.lua from the
 -- figure's own fists), so FindAllOf only walked every object every 3 s - and hand_pose_job's GetSocketLocation
 -- on an animated hand would run inside the hands' actor tick there: the Chapter 1 deadlock)
-local HandScan = { at = -100, list = {}, off = CHAPTER == 3, logged = false }
+-- (1.9.5: Chapter 5 off as well. Its hands are PoppyGrabPackHand, so this FindAllOf could never find one. Don't just
+-- rename the class: hand_pose_job's bone reads would then run inside the player's tick = the same deadlock)
+local HandScan = { at = -100, list = {}, off = CHAPTER == 3 or CHAPTER == 5, logged = false }
 Late.reset.hand_pose = function() HandScan.job = false end
 -- 1.7.7: never IsValid() a kept hand (an area streaming out frees it: crash in UE4SS IsValid) - find it again
 -- by path and check the address
@@ -792,7 +1065,7 @@ local function hand_tokens_ch2(pawn, loc)
             local rig = try(function() local c = a["Hand Rig"]; return c:IsValid() and c or nil end)
             local hl, hr, sc
             if rig then
-                pcall(function() hl, hr, sc = rig:K2_GetComponentLocation(), rig:K2_GetComponentRotation(), rig:K2_GetComponentScale() end)
+                pcall(function() hl, hr, sc = rig:K2_GetComponentLocation(), ROTIN(rig:K2_GetComponentRotation()), rig:K2_GetComponentScale() end)
             end
             -- the ExtendoHand actor stays at the launcher; its "Hand Pivot" component is what flies
             hl = hl or try(function() return a["Hand Pivot"]:K2_GetComponentLocation() end)
@@ -800,6 +1073,10 @@ local function hand_tokens_ch2(pawn, loc)
             if hl then
                 local dx, dy, dz = hl.X - loc.X, hl.Y - loc.Y, hl.Z - loc.Z
                 local d2 = dx * dx + dy * dy + dz * dz
+                -- (grab 12-21, "a flower / hand on your chest at a door": a hand that is out but still at / back at its launcher (door
+                -- handle animation, start / end of a shot) was drawn at the figure's chest, which is where our launcher is. Not sent then)
+                local al = try(function() return a:K2_GetActorLocation() end)
+                if al and (hl.X - al.X) ^ 2 + (hl.Y - al.Y) ^ 2 + (hl.Z - al.Z) ^ 2 < 45 * 45 then d2 = 0 end
                 -- the ExtendoHand actor only exists while the hand is out: send it from the first frame
                 if d2 > 20 * 20 and d2 < 4000 * 4000 then
                     if hr and sc then
@@ -838,7 +1115,7 @@ local function hand_pose_job()
             if name:find("Gun", 1, true) then return nil end            -- resting on its launcher
             local sk = e.a.SK_Hand
             local bone = FName("Hand_L")
-            local l, r, sc = sk:GetSocketLocation(bone), sk:GetSocketRotation(bone), sk:K2_GetComponentScale()
+            local l, r, sc = sk:GetSocketLocation(bone), ROTIN(sk:GetSocketRotation(bone)), sk:K2_GetComponentScale()
             local ai = sk.AnimScriptInstance
             local bits, dfp, th = 0, 100, 0
             if ai and ai:GetAddress() ~= 0 then
@@ -982,7 +1259,7 @@ end
 local function local_state()
     local pawn = Game.pawn
     local loc = pawn:K2_GetActorLocation()
-    local rot = try(function() return Game.pc:GetControlRotation() end) or pawn:K2_GetActorRotation()
+    local rot = try(function() return ROTIN(Game.pc:GetControlRotation()) end) or ROTIN(pawn:K2_GetActorRotation())
     Game.myx, Game.myy, Game.myyaw = loc.X, loc.Y, rot and rot.Yaw
     local flags = 0
     -- only a real boolean true counts: a property this chapter doesn't have comes back as an
@@ -993,7 +1270,12 @@ local function local_state()
     if yes("Flashlight On?") or yes("FlashlightOn") then flags = flags | 4 end
     if CHAPTER == 2 and try(function() return pawn["CurrentRight Extendo Hand"] end) == 1 then flags = flags | 32 end   -- green hand
     if CHAPTER == 2 and yes("Has GreenHand Electricity") then flags = flags | 256 end   -- 1.8.6: green hand charged (glows)
+    -- 1.9.6: Mommy took the red hand (Chapter 2 keeps hasRightHand? true; the theft sets "Broke Right Hand?") - the
+    -- friends' figure of us showed it all the same ("you still have your red hand")
+    -- (only while no green hand is on: flag 32)
+    if CHAPTER == 2 and (flags & 32) == 0 and yes("Broke Right Hand?") then flags = flags | 128 end
     if Game.dead then flags = flags | 16 end
+    if CHAPTER == 2 and Game.unplaced() then flags = flags | 512 end   -- (respawn 12-21) still in our own reload: no teleport target
     -- Chapter 1: the GrabPack and the red hand are found during the chapter (64 no left hand, 128 no right)
     if CHAPTER == 1 then
         if try(function() return pawn["hasLeftHand?"] end) == false then flags = flags | 64 end
@@ -1009,6 +1291,9 @@ local function local_state()
         if ok and type(hh) == "number" then
             SenderCaps.ok = true
             if falling then flags = flags | 8 end
+            -- Chapter 2: crouched = the real capsule is low (in a crawl space you stay down after letting go of the
+            -- key; the friend's figure stood up through the ceiling)
+            if CHAPTER == 2 then flags = hh < 75 and (flags | 1) or (flags & ~1) end
             z = loc.Z - hh + 88          -- normalise: always "standing capsule centre" above the feet
         else
             SenderCaps.ok = false
@@ -1021,7 +1306,7 @@ local function local_state()
     -- the whole state line failed and friends never saw each other. Fall back to the pawn's rotation, then 0.
     local yaw, pitch = tonumber(try(function() return rot.Yaw end)), tonumber(try(function() return rot.Pitch end))
     if not yaw then
-        local ar = try(function() return pawn:K2_GetActorRotation() end)
+        local ar = try(function() return ROTIN(pawn:K2_GetActorRotation()) end)
         yaw = tonumber(try(function() return ar.Yaw end)) or 0
         pitch = pitch or tonumber(try(function() return ar.Pitch end))
     end
@@ -1091,6 +1376,7 @@ local function spawn_mesh(mesh, x, y, z, sx, sy, sz)
         if mesh then c:SetStaticMesh(mesh) end
         c:SetCollisionEnabled(0)
         c:SetCastShadow(true)
+        if CHAPTER == 2 then c:SetReceivesDecals(false) end           -- (first 12-23, bug 21: see f2_spawn)
     end)
     pcall(function() a:SetActorEnableCollision(false) end)
     pcall(function() a:SetActorScale3D({ X = sx, Y = sy, Z = sz }) end)
@@ -1107,6 +1393,7 @@ local function spawn_tag(name, x, y, z)
         t:SetHorizontalAlignment(1)
         t:SetWorldSize(18)
         t:SetTextRenderColor({ R = 255, G = 220, B = 40, A = 255 })
+        t:SetCastShadow(false)                       -- (12-18: the name was thrown onto walls as a big black shadow)
         if FText then t:K2_SetText(FText(name)) end
     end)
     pcall(function() a:SetActorEnableCollision(false) end)
@@ -1218,7 +1505,8 @@ local function tint_base()
     for i = 2, #BASE_CANDIDATES do cands[#cands + 1] = BASE_CANDIDATES[i] end
     for _, path in ipairs(cands) do
         local o = try(StaticFindObject, path)
-        if valid(o) then Tint.base = o; break end
+        -- (REAL: MI_PlasticYellow, a paint without a colour value, was remembered once - every figure stayed yellow for good)
+        if valid(o) and not (path == cached and CHAPTER <= 2 and not find_param(o)) then Tint.base = o; break end
         if CHAPTER == 1 then load_async(path) end   -- loads in the background; found on a later try (Ch2 has other paths)
     end
     -- last resort, at most once per session: a loaded material named "...yellow..." (names only, cheap)
@@ -1233,6 +1521,7 @@ local function tint_base()
                 local l = path and path:lower() or ""
                 if path and path:find("^/Game/") and not bad_name(path) then
                     local r = l:find("playermat", 1, true) and 0 or l:find("mi_yellow", 1, true) and 1 or l:find("yellow", 1, true) and 2 or 99
+                    if r < 50 and not find_param(mic) then r = r + 50 end      -- (only if there is nothing better)
                     if r < rank then best, rank = mic, r; if r == 0 then break end end
                 end
             end
@@ -1250,7 +1539,7 @@ local function tint_base()
         local fn = try(function() return Tint.base:GetFullName() end)
         local path = fn and fn:match("^%S+%s+(%S+)$")
         Tint.base_path = path
-        if path then color_cache_write(path) end
+        if path and Tint.param then color_cache_write(path) end
         log("player paint: %s (colour parameter: %s)", tostring(path), tostring(Tint.param))
         return Tint.base
     end
@@ -1318,7 +1607,8 @@ local F2_ANIMS = { idle = "A_DummyIdle", walk = "A_Dummy_Walk_rig_rigAction", ru
 -- attachments relative to the rig's bones (the rig's bones carry a x14.7 scale). The rig's mesh faces
 -- +Y, so the figure's yaw is the player's yaw - 90; "wrist_R" is the figure's LEFT wrist.
 local F2_PARTS = {      -- measured with the rig in its idle pose (relative to the bone: valid in every pose)
-    { key = "backpack", sock = "neck",        L = { 0, 1.8319, -1.2259 },        R = { 0, -180, 90 },             S = { 0.02725, 0.02725, 0.02725 } },
+    -- (first 12-23, bug 19: was turned by 180 degrees (R 0 -180 90) - the shoulder straps stuck out behind like cable loops)
+    { key = "backpack", sock = "neck",        L = { 0, 1.8319, -1.376 },         R = { 0, 0, -90 },               S = { 0.02725, 0.02725, 0.02725 } },
     { key = "gunL",     sock = "wrist_R",     L = { -0.0045, 0.5449, -0.0119 },  R = { -19.661, 0.022, 1.331 },   S = { 0.02044, 0.02044, 0.02044 } },
     { key = "gunR",     sock = "wrist_R_001", L = { 0.0041, -0.5450, 0.0015 },   R = { -17.576, 0.386, -179.831 }, S = { 0.02044, 0.02044, 0.02044 } },
 }
@@ -1384,6 +1674,10 @@ local function f2_spawn(cls, x, y, z)
     local a = try(function() return world:SpawnActor(cls, { X = x, Y = y, Z = z }, { Pitch = 0, Yaw = 0, Roll = 0 }) end)
     if not valid(a) then return nil end
     pcall(function() a:SetActorEnableCollision(false) end)
+    -- (first 12-23, bug 21, LIVE: the red door's flower decal was painted on a friend standing in the doorway - no decals on figure parts)
+    for _, k in ipairs({ "SkeletalMeshComponent", "StaticMeshComponent" }) do
+        pcall(function() local c = a[k]; if valid(c) then c:SetReceivesDecals(false) end end)
+    end
     return a
 end
 
@@ -1391,7 +1685,7 @@ local function f2_attach(a, comp, sock, L, R, S)
     pcall(function()
         a:K2_AttachToComponent(comp, FName(sock), 0, 0, 0, false)
         local root = a:K2_GetRootComponent()
-        root:K2_SetRelativeLocationAndRotation({ X = L[1], Y = L[2], Z = L[3] }, { Pitch = R[1], Yaw = R[2], Roll = R[3] }, false, {}, true)
+        root:K2_SetRelativeLocationAndRotation({ X = L[1], Y = L[2], Z = L[3] }, ROT(R[1], R[2], R[3]), false, POUT(), true)
         root:SetRelativeScale3D({ X = S[1], Y = S[2], Z = S[3] })
     end)
 end
@@ -1534,7 +1828,7 @@ function Cab.seg(a, A, B)
     if len < 3 then a:SetActorHiddenInGame(true); return end
     a:SetActorHiddenInGame(false)
     a:K2_SetActorLocationAndRotation({ X = (A[1] + B[1]) / 2, Y = (A[2] + B[2]) / 2, Z = (A[3] + B[3]) / 2 },
-        { Pitch = 90 + math.deg(math.atan(lz, math.sqrt(lx * lx + ly * ly))), Yaw = math.deg(math.atan(ly, lx)), Roll = 0 }, false, {}, true)
+        ROT(90 + math.deg(math.atan(lz, math.sqrt(lx * lx + ly * ly))), math.deg(math.atan(ly, lx)), 0), false, POUT(), true)
     a:SetActorScale3D({ X = 0.025, Y = 0.025, Z = len / 100 })
 end
 function Cab.cable(p, tag, path, elec)
@@ -1626,7 +1920,7 @@ function Cab.flashlight(p, st, c, crouch)
         f.light:SetActorHiddenInGame(not on)
         if on then
             f.light:K2_SetActorLocationAndRotation({ X = c.x, Y = c.y, Z = c.z + (crouch and 25 or 60) },
-                { Pitch = st.pitch or 0, Yaw = st.yaw or c.yaw, Roll = 0 }, false, {}, true)
+                ROT(st.pitch or 0, st.yaw or c.yaw, 0), false, POUT(), true)
         end
     end)
 end
@@ -1646,12 +1940,27 @@ function Cab.footsteps(p, c, spd, quiet, dt)
     local cue = F2A[key]
     local gs = SafeUE.gameplay_statics()
     if not (valid(cue) and gs) then return end
+    -- (1.9.11, user: "the sound of the others could be heard by everyone, however far away") these are the player's OWN step cues:
+    -- made for the listener himself, no distance falloff - a friend 100 m away sounded as if next to you. Now the volume falls off
+    -- here: full up to 2 m, nothing from 20 m.
+    local me = valid(Game.pawn) and try(function() return Game.pawn:K2_GetActorLocation() end)
+    if not me then return end
+    local d = math.sqrt((me.X - c.x) ^ 2 + (me.Y - c.y) ^ 2 + (me.Z - c.z) ^ 2)
+    if d >= 2000 then return end
+    local vol = 0.7 * (1 - math.max(0, d - 200) / 1800) ^ 2
     pcall(function()
-        gs:PlaySoundAtLocation(Game.pawn, cue, { X = c.x, Y = c.y, Z = c.z - 85 }, { Pitch = 0, Yaw = 0, Roll = 0 }, 0.7, 1.0, 0.0, nil, nil, nil)
+        gs:PlaySoundAtLocation(Game.pawn, cue, { X = c.x, Y = c.y, Z = c.z - 85 }, ROT(0, 0, 0), vol, 1.0, 0.0, nil, nil, nil)
     end)
 end
 -- boost: an invisible block on the figure's head you can stand on (reach higher places together).
 -- Off while the friend is dead/airborne; config boost=false turns it off.
+-- (12-30: no block, no body, no line in the log, never tried again. The actor class is dropped at
+-- every area change (Game.assets_changed), f2_spawn then looks it up and returns nil for this once - that counted as "failed" for good)
+function Cab.again(f, k, why)                    -- a block that could not be made: again after 5 s, three times at most
+    f[k .. "_n"], f[k .. "_at"] = (f[k .. "_n"] or 0) + 1, game_time + 5
+    f[k .. "_failed"] = f[k .. "_n"] >= 3 or nil
+    log("figure: %s block not made (%s), try %d of 3", k, why, f[k .. "_n"])
+end
 function Cab.boost(p, st, c, crouch, dead)
     if Config.boost == false or Config.boost == "false" then
         -- switched off during the session (/solid off): park the blocks far below
@@ -1660,18 +1969,24 @@ function Cab.boost(p, st, c, crouch, dead)
             if valid(a) and not p.f2[k .. "_parked"] then
                 p.f2[k .. "_parked"] = true
                 pcall(function() a:SetActorEnableCollision(false) end)   -- 1.7.7: no invisible floor 50 m down
-                pcall(function() a:K2_SetActorLocation({ X = c.x, Y = c.y, Z = c.z - 5000 }, false, {}, true) end)
+                pcall(function() a:K2_SetActorLocation({ X = c.x, Y = c.y, Z = c.z - 5000 }, false, POUT(), true) end)
             end
         end
         return
     end
     p.f2.boost_parked, p.f2.solid_parked = nil, nil
+    if not F2A.sma then pcall(f2_ready) end
+    local ok, err = pcall(Cab.step, p, c, crouch, dead)
+    if not ok and not p.f2.step_told then p.f2.step_told = true; log("figure: step block: %s", tostring(err)) end
+    Cab.solid(p, c, crouch, dead)
+end
+function Cab.step(p, c, crouch, dead)            -- the block above the friend's head: a step to climb on
     local f = p.f2
-    if not valid(f.boost) and not f.boost_failed then
+    if not valid(f.boost) and not f.boost_failed and game_time >= (f.boost_at or 0) then
         F2A.cube = F2A.cube or find_asset("/Engine/BasicShapes/Cube.Cube")
         if not valid(F2A.cube) then return end
         local a = f2_spawn(F2A.sma, c.x, c.y, c.z + 200)
-        if not a then f.boost_failed = true; return end
+        if not a then return Cab.again(f, "boost", "no actor") end
         local ok = pcall(function()
             local m = a.StaticMeshComponent
             m:SetMobility(2)
@@ -1682,7 +1997,7 @@ function Cab.boost(p, st, c, crouch, dead)
             m:SetCollisionEnabled(3)
             a:SetActorHiddenInGame(true)
         end)
-        if not ok then f.boost_failed = true; pcall(function() a:K2_DestroyActor() end); return end
+        if not ok then pcall(function() a:K2_DestroyActor() end); return Cab.again(f, "boost", "not set up") end
         f.boost = a
         p.parts[#p.parts + 1] = a
         p.paths[#p.parts] = try(function() return a:GetFullName():match("^%S+ (.+)$") end)
@@ -1696,19 +2011,18 @@ function Cab.boost(p, st, c, crouch, dead)
         pcall(function() f.boost:SetActorEnableCollision(not off) end)
     end
     pcall(function()
-        f.boost:K2_SetActorLocation({ X = c.x, Y = c.y, Z = off and (c.z - 5000) or (c.z + (crouch and 30 or 92)) }, false, {}, true)
+        f.boost:K2_SetActorLocation({ X = c.x, Y = c.y, Z = off and (c.z - 5000) or (c.z + (crouch and -4 or 92)) }, false, POUT(), true)
     end)
-    Cab.solid(p, c, crouch, dead)
 end
 -- solid body: an invisible upright cylinder the size of the player's capsule (radius 35, 170 tall; crouched 110),
 -- so you can't walk through a friend from any side. Off while they are dead.
 function Cab.solid(p, c, crouch, dead)
     local f = p.f2
-    if not valid(f.solid) and not f.solid_failed then
+    if not valid(f.solid) and not f.solid_failed and game_time >= (f.solid_at or 0) then
         F2A.cyl = F2A.cyl or find_asset("/Engine/BasicShapes/Cylinder.Cylinder")
-        if not valid(F2A.cyl) then f.solid_failed = true; return end
+        if not valid(F2A.cyl) then return Cab.again(f, "solid", "no cylinder") end
         local a = f2_spawn(F2A.sma, c.x, c.y, c.z - 5000)
-        if not a then f.solid_failed = true; return end
+        if not a then return Cab.again(f, "solid", "no actor") end
         local ok = pcall(function()
             local m = a.StaticMeshComponent
             m:SetMobility(2)
@@ -1718,25 +2032,29 @@ function Cab.solid(p, c, crouch, dead)
             m:SetCollisionEnabled(3)
             a:SetActorHiddenInGame(true)
         end)
-        if not ok then f.solid_failed = true; pcall(function() a:K2_DestroyActor() end); return end
+        if not ok then pcall(function() a:K2_DestroyActor() end); return Cab.again(f, "solid", "not set up") end
         f.solid = a
         p.parts[#p.parts + 1] = a
         p.paths[#p.parts] = try(function() return a:GetFullName():match("^%S+ (.+)$") end)
     end
     if not valid(f.solid) then return end
-    local h = crouch and 1.1 or 1.7
+    if f.tp_in or game_time - (Game.tpx and Game.tpx.own_at or -10) < 1 then      -- (place 12-22) F6 put us on his spot: off until we stepped out
+        f.tp_in = Game.myx and (c.x - Game.myx) ^ 2 + (c.y - Game.myy) ^ 2 < 78 * 78 or nil
+        dead = dead or f.tp_in
+    end
+    local h = crouch and 0.8 or 1.7          -- (Chapter 2: the crouched capsule is 80 high)
     if f.solid_h ~= h then
         f.solid_h = h
         pcall(function() f.solid:SetActorScale3D({ X = 0.7, Y = 0.7, Z = h }) end)
     end
     -- bottom 2 cm above the feet (c is the capsule centre, 88 above the feet standing, ~55 crouched)
-    local feet = c.z - (crouch and 55 or 88)
+    local feet = c.z - 88
     if f.solid_coll ~= (not dead) then
         f.solid_coll = not dead
         pcall(function() f.solid:SetActorEnableCollision(not dead) end)
     end
     pcall(function()
-        f.solid:K2_SetActorLocation({ X = c.x, Y = c.y, Z = dead and (c.z - 5000) or (feet + 2 + h * 50) }, false, {}, true)
+        f.solid:K2_SetActorLocation({ X = c.x, Y = c.y, Z = dead and (c.z - 5000) or (feet + 2 + h * 50) }, false, POUT(), true)
     end)
 end
 _G.PoppyCoop_cab = Cab      -- dev tests
@@ -1765,8 +2083,14 @@ local function f2_update(p, st, c, dt, crouch, dead)
         local lp = f.last_put
         if lp and math.abs(lp[1] - c.x) < 0.5 and math.abs(lp[2] - c.y) < 0.5 and math.abs(lp[3] - z) < 0.5 and math.abs(lp[4] - c.yaw) < 0.2 then return end
         f.last_put = { c.x, c.y, z, c.yaw }
-        f.body:K2_SetActorLocationAndRotation({ X = c.x, Y = c.y, Z = z }, { Pitch = 0, Yaw = c.yaw - 90, Roll = 0 }, false, {}, true)
+        f.body:K2_SetActorLocationAndRotation({ X = c.x, Y = c.y, Z = z }, ROT(0, c.yaw - 90, 0), false, POUT(), true)
     end)
+    -- 1.9.6: no right hand (Mommy took the red one): the figure's right hand is hidden until a hand is back
+    local noR = (st.flags & 128) ~= 0
+    if noR ~= (f.noR or false) and valid(f.handR) then
+        f.noR = noR
+        pcall(function() f.handR:SetActorHiddenInGame(noR) end)
+    end
     -- hands: attached to the launchers until one flies; then it travels to the sent position
     for _, tag in ipairs({ "L", "R" }) do
         local h, cab, g = f["hand" .. tag], f["cable" .. tag], f["gun" .. tag]
@@ -1777,7 +2101,7 @@ local function f2_update(p, st, c, dt, crouch, dead)
             local anc = f["anchor" .. tag]
             local src = valid(anc) and anc or (not f["free" .. tag] and h or nil)
             if src then
-                local ok, l, r = pcall(function() return src:K2_GetActorLocation(), src:K2_GetActorRotation() end)
+                local ok, l, r = pcall(function() return src:K2_GetActorLocation(), ROTIN(src:K2_GetActorRotation()) end)
                 if ok then f["rest" .. tag], f["rrot" .. tag] = { x = l.X, y = l.Y, z = l.Z }, { p = r.Pitch, y = r.Yaw, r = r.Roll } end
             end
             local rest = f["rest" .. tag]
@@ -1815,7 +2139,7 @@ local function f2_update(p, st, c, dt, crouch, dead)
                     end
                 end
                 pcall(function()
-                    h:K2_SetActorLocationAndRotation({ X = hx, Y = hy, Z = hz }, { Pitch = ap, Yaw = ay, Roll = ar }, false, {}, true)
+                    h:K2_SetActorLocationAndRotation({ X = hx, Y = hy, Z = hz }, ROT(ap, ay, ar), false, POUT(), true)
                 end)
                 -- cable: thin black cylinders (100 tall along Z) from the launcher over the corners the real cable
                 -- wraps around (sent as LP=...) to the hand
@@ -1831,6 +2155,11 @@ local function f2_update(p, st, c, dt, crouch, dead)
                 if f["panim" .. tag] then       -- back on the launcher: open hand again (reference pose)
                     pcall(function() h.SkeletalMeshComponent:Stop() end)
                     pcall(function() h.SkeletalMeshComponent:SetPosition(0, false) end)
+                    -- 1.9.7: Chapter 2's grab poses are still pictures: their first frame is the closed hand, so the figure
+                    -- kept a fist "holding air" until the next shot. The game's own resting hand pose instead
+                    local rp = CHAPTER == 2 and f["panim" .. tag]:find("/Game/Player/Hands/", 1, true) and "/Game/Player/Hands/Left_Poses/handL_pose_default_Anim.handL_pose_default_Anim"
+                    local ra = rp and find_asset(rp)
+                    if valid(ra) then pcall(function() h.SkeletalMeshComponent:PlayAnimation(ra, false) end) end
                     f["panim" .. tag], f["pose" .. tag] = nil, nil
                 end
                 if valid(cab) then pcall(function() cab:SetActorHiddenInGame(true) end) end
@@ -1849,6 +2178,11 @@ local function f2_update(p, st, c, dt, crouch, dead)
         local m = valid(f.handR) and try(function() return f.handR.SkeletalMeshComponent:GetMaterial(0) end)
         if valid(m) then
             local rgb = green == 2 and { 0.8, 7.0, 0.6 } or green and F2_COL.G or F2_COL.R
+            -- (first 12-23, bug 20: a hand that got the plain paint - its asset was not loaded yet - has no colour to set: a new one)
+            if try(function() return m:GetClass():GetFName():ToString() end) ~= "MaterialInstanceDynamic" then
+                local nm = f2_tint(rgb)
+                if valid(nm) then pcall(function() f.handR.SkeletalMeshComponent:SetMaterial(0, nm) end); m = nm end
+            end
             pcall(function() m:SetVectorParameterValue(FName("Tint"), { R = rgb[1], G = rgb[2], B = rgb[3], A = 1.0 }) end)
         end
     end
@@ -1857,10 +2191,15 @@ end
 local function destroy_puppet(id)
     local p = Puppets[id]
     if not p then return end
+    -- (1.9.6: Chapter 1's root actor last - its parts are attached to it, H2.m1_root; never touched again after)
+    local root = type(p.m1root) == "number" and p.m1root or nil
+    p.m1root = false
     for i in pairs(p.parts or {}) do
-        local a = part(p, i)
+        local a = i ~= root and part(p, i)
         if a then pcall(function() a:K2_DestroyActor() end) end
     end
+    local r = root and part(p, root)
+    if r then pcall(function() r:K2_DestroyActor() end) end
     if valid(p.tag) then pcall(function() p.tag:K2_DestroyActor() end) end
     Puppets[id] = nil
 end
@@ -1896,6 +2235,7 @@ local function parse_state(s)
     end
     return { x = tonumber(x), y = tonumber(y), z = tonumber(z), yaw = tonumber(yaw), pitch = tonumber(pitch),
              flags = tonumber(flags), map = map, color = colour, hands = hands, mask = s:find(" GM=1", 1, true) ~= nil,
+             ts = tonumber(s:match(" T=(%d+)")),            -- Chapter 2: the sender's clock (ms)
              cp = tonumber(s:match(" C=(%-?%d+)")),         -- checkpoint the sender's world is at (coop_world)
              base = s:match(" B=([%w_:]+),%-?%d+"), bdz = tonumber(s:match(" B=[%w_:]+,(%-?%d+)")) }   -- (coop_ch3 platforms)
 end
@@ -1996,8 +2336,8 @@ local G1_BONE = nil
 local function g1_sk_place(g, side, a, bx, by, bz, rot)
     G1_BONE = G1_BONE or FName("Hand_L")
     local c = a.SkeletalMeshComponent
-    local cl, cr = c:K2_GetComponentLocation(), c:K2_GetComponentRotation()
-    local bl, br = c:GetSocketLocation(G1_BONE), c:GetSocketRotation(G1_BONE)
+    local cl, cr = c:K2_GetComponentLocation(), ROTIN(c:K2_GetComponentRotation())
+    local bl, br = c:GetSocketLocation(G1_BONE), ROTIN(c:GetSocketRotation(G1_BONE))
     local CX, CY, CZ = rot_axes(cr.Pitch, cr.Yaw, cr.Roll)
     local BX, BY, BZ = rot_axes(br.Pitch, br.Yaw, br.Roll)
     local C, B = { CX, CY, CZ }, { BX, BY, BZ }
@@ -2018,7 +2358,7 @@ local function g1_sk_place(g, side, a, bx, by, bz, rot)
     local ox = bx - (N[1][1] * v[1] + N[2][1] * v[2] + N[3][1] * v[3])
     local oy = by - (N[1][2] * v[1] + N[2][2] * v[2] + N[3][2] * v[3])
     local oz = bz - (N[1][3] * v[1] + N[2][3] * v[2] + N[3][3] * v[3])
-    a:K2_SetActorLocationAndRotation({ X = ox, Y = oy, Z = oz }, { Pitch = np, Yaw = ny, Roll = nr }, false, {}, true)
+    a:K2_SetActorLocationAndRotation({ X = ox, Y = oy, Z = oz }, ROT(np, ny, nr), false, POUT(), true)
 end
 -- Animation calls (SetAnimationMode, PlayAnimation...) made inside the player's tick, while the engine
 -- evaluates animations in parallel, are the prime suspect for two full game freezes (all threads
@@ -2121,7 +2461,7 @@ function H2.g1_cable(p, g, side, tip, hand, e, tgt)
                 local len = math.sqrt(lx * lx + ly * ly + lz * lz)
                 a:SetActorHiddenInGame(false)
                 a:K2_SetActorLocationAndRotation({ X = (A[1] + B[1]) / 2, Y = (A[2] + B[2]) / 2, Z = (A[3] + B[3]) / 2 },
-                    { Pitch = 90 + math.deg(math.atan(lz, math.sqrt(lx * lx + ly * ly))), Yaw = math.deg(math.atan(ly, lx)), Roll = 0 }, false, {}, true)
+                    ROT(90 + math.deg(math.atan(lz, math.sqrt(lx * lx + ly * ly))), math.deg(math.atan(ly, lx)), 0), false, POUT(), true)
                 a:SetActorScale3D({ X = 0.025, Y = 0.025, Z = math.max(0.001, len / 100) })
             elseif i > 1 then a:SetActorHiddenInGame(true) end
         end) end
@@ -2156,7 +2496,7 @@ local function g1_update(p, st, c, crouch)
         local dx, dzz = x, z - 32
         return dx * math.cos(ang) - dzz * math.sin(ang), 32 + dx * math.sin(ang) + dzz * math.cos(ang)
     end
-    local rot = { Pitch = 0, Yaw = c.yaw - 90, Roll = -math.deg(ang) }
+    local rot = ROT(0, c.yaw - 90, -math.deg(ang))
     for _, side in ipairs({ "L", "R" }) do
         local m = side == "L" and 1 or -1
         -- frame origin so that the launcher's centre lands at the arm's end (x 38, y -+26, z 32)
@@ -2164,7 +2504,7 @@ local function g1_update(p, st, c, crouch)
         local fy = -26 * m + G1_GUN[1] * G1S * m
         local ox, oy, oz = g1_world(c, fx, fy, fz + dz)
         local gun, hand, cab = g["gun" .. side], g["hand" .. side], g["cable" .. side]
-        if valid(gun) then pcall(function() gun:K2_SetActorLocationAndRotation({ X = ox, Y = oy, Z = oz }, rot, false, {}, true) end) end
+        if valid(gun) then pcall(function() gun:K2_SetActorLocationAndRotation({ X = ox, Y = oy, Z = oz }, rot, false, POUT(), true) end) end
         -- where the hand rests and where the launcher tube ends, in world space
         local X, Y, Z = rot_axes(rot.Pitch, rot.Yaw, rot.Roll)
         local function w(v) return ox + X[1] * v[1] * G1S * m + Y[1] * v[2] * G1S + Z[1] * v[3] * G1S,
@@ -2201,6 +2541,7 @@ local function g1_update(p, st, c, crouch)
                 local tcopy = { dist = tgt.dist, thick = tgt.thick, bits = tgt.bits }
                 g1_anim_safe(function() if valid(skh) then g1_sk_anim(g, side, tcopy) end end, "sk_anim")
                 H2.g1_cable(p, g, side, { tx, ty, tz }, { hx, hy, hz }, e, tgt)
+                g["cab0" .. side] = nil
             elseif e > 0.03 and tgt then
                 local hx, hy, hz = rx + (tgt.x - rx) * e, ry + (tgt.y - ry) * e, rz + (tgt.z - rz) * e
                 local vx, vy, vz = tgt.x - rx, tgt.y - ry, tgt.z - rz
@@ -2210,11 +2551,14 @@ local function g1_update(p, st, c, crouch)
                 local o2x = hx - (X2[1] * G1_HAND[1] * G1S * m + Y2[1] * G1_HAND[2] * G1S + Z2[1] * G1_HAND[3] * G1S)
                 local o2y = hy - (X2[2] * G1_HAND[1] * G1S * m + Y2[2] * G1_HAND[2] * G1S + Z2[2] * G1_HAND[3] * G1S)
                 local o2z = hz - (X2[3] * G1_HAND[1] * G1S * m + Y2[3] * G1_HAND[2] * G1S + Z2[3] * G1_HAND[3] * G1S)
-                pcall(function() hand:K2_SetActorLocationAndRotation({ X = o2x, Y = o2y, Z = o2z }, { Pitch = ap, Yaw = ay, Roll = ar }, false, {}, true) end)
+                pcall(function() hand:K2_SetActorLocationAndRotation({ X = o2x, Y = o2y, Z = o2z }, ROT(ap, ay, ar), false, POUT(), true) end)
                 H2.g1_cable(p, g, side, { tx, ty, tz }, { hx, hy, hz }, e, tgt)
+                g["cab0" .. side] = nil
             else
-                pcall(function() hand:K2_SetActorLocationAndRotation({ X = sx, Y = sy, Z = sz }, rot, false, {}, true) end)
-                if valid(cab) then pcall(function() cab:SetActorScale3D({ X = 0.025, Y = 0.025, Z = 0.001 }) end) end
+                pcall(function() hand:K2_SetActorLocationAndRotation({ X = sx, Y = sy, Z = sz }, rot, false, POUT(), true) end)
+                -- 1.9.6: the cable is shrunk once when the hand is back, not again every frame (2 engine calls a frame)
+                if valid(cab) and not g["cab0" .. side] then pcall(function() cab:SetActorScale3D({ X = 0.025, Y = 0.025, Z = 0.001 }) end) end
+                g["cab0" .. side] = true
                 H2.g1_cable(p, g, side, nil)
             end
         end
@@ -2222,7 +2566,7 @@ local function g1_update(p, st, c, crouch)
     -- backpack on the back
     if valid(g.bpk) then
         local bx, by, bz = g1_world(c, (p.m1 and -15 or -26) - G1_BPK[2] * G1B, 0, (p.m1 and 28 or 24) - G1_BPK[3] * G1B + dz)   -- the mannequin is slimmer
-        pcall(function() g.bpk:K2_SetActorLocationAndRotation({ X = bx, Y = by, Z = bz }, { Pitch = 0, Yaw = c.yaw - 90, Roll = 0 }, false, {}, true) end)
+        pcall(function() g.bpk:K2_SetActorLocationAndRotation({ X = bx, Y = by, Z = bz }, ROT(0, c.yaw - 90, 0), false, POUT(), true) end)
     end
 end
 
@@ -2301,7 +2645,7 @@ local function m1_update(p, st, c, crouch, dead, swing, bob, amount)
         w.X, w.Y, w.Z = c.x + wx * cy - y * sy, c.y + wx * sy + y * cy, c.z + wz
         pcall(function()
             a:K2_SetActorLocationAndRotation({ X = w.X, Y = w.Y, Z = w.Z },
-                { Pitch = (pitch or 0) + (dead and -90 or 0), Yaw = c.yaw, Roll = 0 }, false, {}, true)
+                ROT((pitch or 0) + (dead and -90 or 0), c.yaw, 0), false, POUT(), true)
         end)
         m1_scale(p, name, a, sx / 100, sy2 / 100, sz / 100)
     end
@@ -2314,7 +2658,7 @@ local function m1_update(p, st, c, crouch, dead, swing, bob, amount)
         local mx, mz = (x1 + x2) / 2, (z1 + z2) / 2
         pcall(function()
             a:K2_SetActorLocationAndRotation({ X = c.x + mx * cy - y * sy, Y = c.y + mx * sy + y * cy, Z = c.z + mz },
-                { Pitch = math.deg(math.atan(-dx, dz)), Yaw = c.yaw, Roll = 0 }, false, {}, true)
+                ROT(math.deg(math.atan(-dx, dz)), c.yaw, 0), false, POUT(), true)
         end)
         m1_scale(p, name, a, d[3] / 100, d[4] / 100, math.max(0.01, len / 100))
     end
@@ -2365,8 +2709,59 @@ local function m1_update(p, st, c, crouch, dead, swing, bob, amount)
         put("fist" .. side, wx, wy, wz, 11, 10, 11)
     end
 end
+-- 1.9.6 (Chapter 1): every part of the mannequin and its GrabPack hangs on one invisible root actor at the figure's
+-- position. The root moves every frame (1 engine call: the figure glides as smoothly as before), the 23 + 5 parts
+-- are posed less often (update_puppets: 30 / s near, fewer far away or behind you). The moving figure cost
+-- ~2.5 ms per frame in the Huggy vent chase (one engine call per part and frame). Skeletal hands are not attached
+-- (moving them from the tick could wait for animation threads - they are placed in the late queue anyway).
+H2.m1hz = 30
+function H2.m1_root(p, c)
+    if p.m1root == false then return false end
+    local r = p.m1root and part(p, p.m1root)
+    if p.m1root and not r then p.m1root = false; return false end       -- root lost: pose every frame as before
+    if not r then
+        r = spawn_mesh(nil, c.x, c.y, c.z, 1, 1, 1)                     -- no mesh: invisible
+        if not r then p.m1root = false; return false end
+        pcall(function() r:K2_SetActorLocationAndRotation({ X = c.x, Y = c.y, Z = c.z }, ROT(0, c.yaw, 0), false, POUT(), true) end)
+        local n = #FIGURE
+        for k in pairs(p.parts) do n = math.max(n, k) end
+        p.parts[n + 1], p.paths[n + 1] = r, try(function() return r:GetFullName():match("^%S+ (.+)$") end)
+        p.m1root, p.m1att, p.m1rk, p.m1_at = n + 1, { [n + 1] = true }, nil, nil
+    end
+    -- attach what is not attached yet (the GrabPack and extra cable pieces come later)
+    local g = p.g1
+    for i, a in pairs(p.parts) do
+        if not p.m1att[i] then
+            p.m1att[i] = true
+            if g and (a == g.skhL or a == g.skhR) then goto skip end
+            if valid(a) then pcall(function() a:K2_AttachToActor(r, FName("None"), 1, 1, 1, false) end) end   -- keep world
+            p.m1rk = nil
+            ::skip::
+        end
+    end
+    local k = string.format("%.1f %.1f %.1f %.2f", c.x, c.y, c.z, c.yaw)
+    if k ~= p.m1rk then
+        p.m1rk = k
+        pcall(function() r:K2_SetActorLocationAndRotation({ X = c.x, Y = c.y, Z = c.z }, ROT(0, c.yaw, 0), false, POUT(), true) end)
+    end
+    return true
+end
+
+-- Chapter 2 end cutscenes: no friend figures for `secs` seconds (call again to extend, 0 / nil = show again).
+-- Figures are removed and built again by update_puppets afterwards. Public: PoppyCoop.hide_figures(secs)
+function Game.hide_figures(secs)
+    secs = tonumber(secs) or 0
+    Game.fig_off = secs > 0 and game_time + secs or nil
+end
 
 local function update_puppets(dt)
+    if Game.fig_off then
+        if game_time < Game.fig_off then
+            for id in pairs(Puppets) do destroy_puppet(id) end
+            return
+        end
+        Game.fig_off = nil
+    end
     -- figures spawned before the paint was loaded: paint them as soon as it is (one pass, no rescans)
     for _, p in pairs(Puppets) do
         if p.unpainted and tint_base() then
@@ -2381,6 +2776,10 @@ local function update_puppets(dt)
         -- 1.7.7: parsed once per incoming state (20 Hz), not every frame
         if pl.state ~= pl.ps_src then pl.ps_src, pl.ps = pl.state, pl.state and parse_state(pl.state) end
         local st = pl.ps
+        -- (core 12-22, C1) Chapter 2: a friend whose game reloads (death / F6: flag 512 until his checkpoint spawn) stands at the map's
+        -- start spot 170 m up in the sky for 3-7 s (LIVE: figure at -3064 -35983 17068): his figure stays where it was until he is placed
+        -- (a dead one keeps lying), and none is made for him before
+        if CHAPTER == 2 and st and (st.flags & 512) ~= 0 then st = Puppets[id] and Puppets[id].tgt or nil end
         -- 1.7.7: a friend whose updates stopped (their game hangs or their connection died) used to just stand
         -- still for up to 30 s - say so (states come at least once a second, even standing still)
         if id < 900 and pl.state_time and not Game.loading then
@@ -2401,7 +2800,7 @@ local function update_puppets(dt)
             if pl.paused and pl.state_time > (pl.pause_at or 0) + 1 then pl.paused = nil end   -- playing again
         end
         local p = Puppets[id]
-        if st and st.map == Game.map and Game.pawn then
+        if st and st.map == Game.map and Game.pawn and not (CHAPTER == 3 and _G.PoppyCoop.Fig3 and _G.PoppyCoop.Fig3.no_show()) then
             if p and not part(p, p.f2 and 1 or 3) then destroy_puppet(id); p = nil end   -- world reloaded
             if p and p.color ~= st.color then destroy_puppet(id); p = nil end    -- picked another colour
             if not p and f2_ready() then
@@ -2463,6 +2862,24 @@ local function update_puppets(dt)
                 local bz = _G.PoppyCoop.base_z(st.base)
                 if bz then st.z = bz + st.bdz end
             end
+            -- Chapter 2: somebody who dies in the air (fall, caught while swinging) lies on the floor below, not in the air
+            if CHAPTER == 2 and (st.flags & 16) ~= 0 then
+                local z0 = st.z0 or st.z
+                local f = p.dead_f
+                if not f or game_time - f.t > 0.5 or (f.x - st.x) ^ 2 + (f.y - st.y) ^ 2 + (f.z0 - z0) ^ 2 > 30 * 30 then
+                    f = { x = st.x, y = st.y, z0 = z0, z = z0, t = game_time }
+                    -- (core 12-20, "bodies fly": the trace started inside the figure's own invisible "solid" cylinder and hit that at once
+                    -- = "floor" at the spot of the death, kept for good. Friends' cylinders are left out; looked at again every 0.5 s)
+                    local skip = { Game.pawn }
+                    -- (core 12-22: the step blocks on friends' heads too - a body above a living friend lay on his head)
+                    for _, q in pairs(Puppets) do for _, k in ipairs({ "solid", "boost" }) do local sd = q.f2 and q.f2[k]; if valid(sd) then skip[#skip + 1] = sd end end end
+                    local fz = Game.mv.floor_z(st.x, st.y, z0, 4000, skip)
+                    if fz then f.z = math.min(z0, fz + 88)
+                    else f.z = z0 - 100000 end          -- (core 12-18, "bodies fly": no floor below = fell out of the map: not shown)
+                    p.dead_f = f
+                end
+                st.z0, st.z = z0, f.z
+            else p.dead_f = nil end
             p.tgt = st
             local c = p.cur
             local dx, dy, dz = st.x - c.x, st.y - c.y, st.z - c.z
@@ -2483,13 +2900,40 @@ local function update_puppets(dt)
                     end
                 end
                 p.st_t, p.st_z, p.st_x, p.st_y = pl.state_time, st.z, st.x, st.y
+                p.walk = CHAPTER == 2 and tonumber(tostring(pl.state):match(" W=(%d+)")) or nil      -- (on the train: the walking speed in the cab)
+                -- Chapter 2: over the internet several updates often arrive in one frame and then none for a while: the
+                -- speed from two neighbours jumped between 0 and double and the figure shook. The speed is measured over
+                -- ~0.25 s of the SENDER's clock (T=), and p.lag = how late the fastest updates arrive, so each position is
+                -- shown for the moment it was true (older versions send no T=: arrival time, as before).
+                if CHAPTER == 2 then
+                    local ts = st.ts and st.ts / 1000 or pl.state_time
+                    local hs = p.hist or {}
+                    p.hist = hs
+                    local l = hs[#hs]
+                    if l and (ts < l.t or ts - l.t > 1.5 or (st.x - l.x) ^ 2 + (st.y - l.y) ^ 2 > 400 * 400) then
+                        for k = #hs, 1, -1 do hs[k] = nil end
+                        p.lag = nil
+                    end
+                    local lag = pl.state_time - ts
+                    p.lag = p.lag and math.min(lag, p.lag + 0.002) or lag        -- (creeps up: clocks drift, routes change)
+                    hs[#hs + 1] = { t = ts, x = st.x, y = st.y }
+                    while #hs > 2 and ts - hs[2].t >= 0.25 do table.remove(hs, 1) end
+                    local gap = ts - hs[1].t
+                    p.vx, p.vy, p.at = 0, 0, ts + p.lag
+                    if gap > 0.04 then
+                        local vx, vy = (st.x - hs[1].x) / gap, (st.y - hs[1].y) / gap
+                        local n = #hs                              -- stopped just now: no overshoot
+                        local still = n > 1 and (st.x - hs[n - 1].x) ^ 2 + (st.y - hs[n - 1].y) ^ 2 < 1
+                        if not still and vx * vx + vy * vy > 40 * 40 then p.vx, p.vy = vx, vy end
+                    end
+                end
             end
             local tz = st.z
             if (st.flags & 8) ~= 0 and p.vz and pl.state_time then
                 tz = st.z + p.vz * math.min(0.08, math.max(0, game_time - pl.state_time))
             end
             if p.vx and pl.state_time then
-                local ahead = math.min(0.07, math.max(0, game_time - pl.state_time))
+                local ahead = math.min(p.at and 0.12 or 0.07, math.max(0, game_time - (p.at or pl.state_time)))
                 dx, dy = st.x + p.vx * ahead - c.x, st.y + p.vy * ahead - c.y
             end
             dz = tz - c.z
@@ -2510,6 +2954,7 @@ local function update_puppets(dt)
             local mvx, mvy = c.x - (p.lx or c.x), c.y - (p.ly or c.y)
             p.lx, p.ly = c.x, c.y
             local speed = dt > 0 and math.sqrt(mvx * mvx + mvy * mvy) / dt or 0
+            if p.walk then speed = p.walk end
             if pl.pose == "run" or pl.pose == "stride" then speed = 450 end   -- placed figure posed as running
             p.spd = (p.spd or 0) + (speed - (p.spd or 0)) * math.min(1, dt * 8)
             local amount = math.min(1, p.spd / 350)                     -- 0 standing .. 1 sprinting
@@ -2526,7 +2971,7 @@ local function update_puppets(dt)
                 if h then
                     local cur = p.hand[tag]
                     if not cur or p.ext[tag] < 0.05 then p.hand[tag] = { x = h.x, y = h.y, z = h.z }
-                    else local k = math.min(1, dt * 18); cur.x, cur.y, cur.z = cur.x + (h.x - cur.x) * k, cur.y + (h.y - cur.y) * k, cur.z + (h.z - cur.z) * k end
+                    else local k = math.min(1, dt * (CHAPTER == 3 and 30 or 18)); cur.x, cur.y, cur.z = cur.x + (h.x - cur.x) * k, cur.y + (h.y - cur.y) * k, cur.z + (h.z - cur.z) * k end
                     local hc = p.hand[tag]
                     hc.rot, hc.sc, hc.dist, hc.thick, hc.bits = h.rot, h.sc, h.dist, h.thick, h.bits   -- real hand pose (Chapter 1)
                     hc.anim, hc.corners, hc.elec = h.anim, h.corners, h.elec                           -- (Chapter 2)
@@ -2534,7 +2979,7 @@ local function update_puppets(dt)
                 elseif p.hand[tag] then
                     p.hand[tag].corners, p.hand[tag].elec, p.hand[tag].bat = nil, nil, nil            -- (hand back: plain cable)
                 end
-                p.ext[tag] = p.ext[tag] + ((h and 1 or 0) - p.ext[tag]) * math.min(1, dt * (h and 16 or 9))
+                p.ext[tag] = p.ext[tag] + ((h and 1 or 0) - p.ext[tag]) * math.min(1, dt * (CHAPTER == 3 and (h and 30 or 16) or h and 16 or 9))
             end
             if p.f2 then
                 f2_update(p, st, c, dt, crouch, dead)
@@ -2549,15 +2994,20 @@ local function update_puppets(dt)
                 -- Chapter 3 (23 engine calls per moving figure and frame): a friend far away or behind you is
                 -- posed less often - 20 / s beyond 25 m, 10 / s beyond 50 m, 5 / s behind you (the smoothed
                 -- position above still moves every frame, the name tag too)
-                if CHAPTER == 3 and Game.myx and not dead then
+                -- 1.9.6 Chapter 1 too, on the root (H2.m1_root): the figure itself still moves every frame, only
+                -- the limbs are posed less often - 30 / s near, 20 / s beyond 10 m. Launched hands: every frame.
+                local root = CHAPTER == 1 and H2.m1_root(p, c)
+                if (CHAPTER == 3 or root) and Game.myx and not dead and not (root and (p.g1fly or p.ext.L > 0.002 or p.ext.R > 0.002)) then
                     local ddx, ddy = c.x - Game.myx, c.y - Game.myy
                     local d2, every = ddx * ddx + ddy * ddy, 0
                     if d2 > 300 * 300 and Game.myyaw then
                         local ang = ((math.deg(math.atan(ddy, ddx)) - Game.myyaw + 540) % 360) - 180
                         if math.abs(ang) > 110 then every = 0.2 end
                     end
-                    if every == 0 then every = (d2 > 5000 * 5000 and 0.1) or (d2 > 2500 * 2500 and 0.05) or 0 end
-                    if every > 0 and game_time - (p.m1_at or -10) < every then goto figure_done end
+                    if every == 0 then every = (d2 > 5000 * 5000 and 0.1) or (d2 > 2500 * 2500 and 0.05)
+                        or (root and (d2 > 1000 * 1000 and 0.05 or 1 / H2.m1hz)) or 0 end      -- (Chapter 1: 20 / s beyond 10 m)
+                    -- (Chapter 1: a few ms early is fine - else 30 / s at 60 fps becomes every third frame)
+                    if every > 0 and game_time - (p.m1_at or -10) < every - (root and 0.006 or 0) then goto figure_done end
                     p.m1_at = game_time
                 end
                 crumb("m1 " .. tostring(id))
@@ -2625,7 +3075,7 @@ local function update_puppets(dt)
                     end
                     pcall(function()
                         a:K2_SetActorLocationAndRotation({ X = wx, Y = wy, Z = wz },
-                            { Pitch = pitch, Yaw = wyaw, Roll = 0 }, false, {}, true)
+                            ROT(pitch, wyaw, 0), false, POUT(), true)
                         if crouch ~= p.crouched and d[10] == "leg" then a:SetActorScale3D({ X = d[6], Y = d[7], Z = zs }) end
                     end)
                 end
@@ -2646,7 +3096,7 @@ local function update_puppets(dt)
                         pcall(function()
                             if key then
                                 a:K2_SetActorLocationAndRotation({ X = (r.x + hx) / 2, Y = (r.y + hy) / 2, Z = (r.z + hz) / 2 },
-                                    { Pitch = 90 + math.deg(math.atan(vz, math.sqrt(vx * vx + vy * vy))), Yaw = math.deg(math.atan(vy, vx)), Roll = 0 }, false, {}, true)
+                                    ROT(90 + math.deg(math.atan(vz, math.sqrt(vx * vx + vy * vy))), math.deg(math.atan(vy, vx)), 0), false, POUT(), true)
                                 a:SetActorScale3D({ X = d[6], Y = d[7], Z = len / 100 })
                                 p["cab" .. tag] = true
                             elseif p["cab" .. tag] then
@@ -2678,7 +3128,7 @@ local function update_puppets(dt)
                 local my = Game.pawn:K2_GetActorLocation()
                 local yaw = math.deg(math.atan(my.Y - c.y, my.X - c.x))
                 pcall(function()
-                    p.tag:K2_SetActorLocationAndRotation({ X = c.x, Y = c.y, Z = headZ + 32 }, { Pitch = 0, Yaw = yaw, Roll = 0 }, false, {}, true)
+                    p.tag:K2_SetActorLocationAndRotation({ X = c.x, Y = c.y, Z = headZ + 32 }, ROT(0, yaw, 0), false, POUT(), true)
                 end)
                 -- far away: show the distance ("LuJo - 34 m"); the text only changes in 5 m steps
                 local d = math.sqrt((my.X - c.x) ^ 2 + (my.Y - c.y) ^ 2 + (my.Z - c.z) ^ 2) / 100
@@ -2875,7 +3325,76 @@ end
 local function tp_target(id)
     local pl = Net.players[id]
     local st = pl and pl.state and parse_state(pl.state)
-    if st and st.map == Game.map and (st.flags & 16) == 0 then return st, pl end
+    if st and st.map == Game.map and (st.flags & 16) == 0 and (CHAPTER ~= 2 or (st.flags & 512) == 0) then return st, pl end
+end
+
+-- Chapter 2 movement safety (2026-12-17). Game.mv.holding: the game's own grab / swing flags of our player;
+-- Game.mv.free: let go of everything and stand still (every teleport: a grab that survived F6 pulled the player back
+-- across the map at full speed); Game.mv.floor_z: height of the floor below a spot.
+Game.mv = { FLAGS = { "Currently Rope Swinging", "Pulling Towards SwingLoc L", "Pulling Towards SwingLoc R",
+    "Hand Grabbed Obj L?", "Hand Grabbed Obj R?" }, SPAWN_WAIT = 30, DEAD_WAIT = 30 }
+function Game.mv.holding(pawn)
+    for _, k in ipairs(Game.mv.FLAGS) do if try(function() return pawn[k] end) == true then return true end end
+    return false
+end
+function Game.mv.free(pawn)
+    if CHAPTER ~= 2 or not valid(pawn) then return end
+    Game.mv.pull = nil
+    if Game.mv.release then Game.mv.release(pawn) end
+end
+-- (live 12-17: both take no parameters; Force Retract Back pulls a launched hand straight back, Finish Swing Session
+-- ends the rope swing. Only on hands that are out: the ExtendoHand actor exists only then.)
+function Game.mv.release(pawn)
+    local any = false
+    for _, k in ipairs({ "Extendo Hand L", "Extendo Hand R" }) do
+        local h = try(function() return pawn[k] end)
+        if h and valid(h) then any = true; pcall(function() h["Force Retract Back"](h) end) end
+    end
+    if any or Game.mv.holding(pawn) then pcall(function() pawn["Finish Swing Session"](pawn) end) end
+    pcall(function() pawn.CharacterMovement.Velocity = { X = 0, Y = 0, Z = 0 } end)
+end
+function Game.mv.floor_z(x, y, z, down, skip)
+    local ksl = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
+    if not (valid(Game.pawn) and ksl) then return nil end
+    local hit = POUT()
+    local ok = try(function() return ksl:LineTraceSingle(Game.pawn, { X = x, Y = y, Z = z }, { X = x, Y = y, Z = z - down },
+        0, false, skip or { Game.pawn }, 0, hit, true, { R = 1, G = 0, B = 0, A = 1 }, { R = 0, G = 1, B = 0, A = 1 }, 0) end)
+    return ok == true and hit.ImpactPoint and tonumber(hit.ImpactPoint.Z) or nil
+end
+-- (respawn 12-21, "spawning oob 24/7" at Musical Memory, clips 21:19 + 22:05): from a death / follow reload until the game's own
+-- "Load Checkpoint" our pawn stands at the map's start spot in the void (3-7 s). A friend's respawn_at_friend / follow / F6 went
+-- there, we then went to him: out of bounds, again and again. true = not at our checkpoint yet (state flag 512)
+function Game.unplaced()
+    local P2, at = _G.PoppyCoop, Game.load_at
+    return CHAPTER == 2 and at ~= nil and game_time - at < 25 and ((P2 and P2.SpawnAt) or -100) < at - 1   -- (1 s: a spawn just before the world change counts)
+end
+table.insert(Handlers.unload, function() Game.load_at = game_time end)
+-- A reload after a death / F6 restart sometimes never reaches the game's own "Load Checkpoint": black loading screen
+-- for good (12-17 18:01:28, the player had to restart the game). No spawn for SPAWN_WAIT s = the level is restarted.
+function Game.mv.respawn(why)
+    local P2 = _G.PoppyCoop
+    if not (P2 and P2.respawn_at_cp and P2.cp_info) then return false end
+    local _, mine = P2.cp_info()
+    if (mine or -1) < 0 then return false end
+    log("stuck (%s): restarting the level at checkpoint %d", why, mine)
+    Game.mv.wait = nil
+    return pcall(P2.respawn_at_cp, mine)
+end
+function Game.mv.tick()
+    if CHAPTER ~= 2 then return end
+    local M, P2 = Game.mv, _G.PoppyCoop
+    if Game.dead then M.dead_at = M.dead_at or game_time else M.dead_at = nil end
+    if M.dead_at and game_time - M.dead_at > M.DEAD_WAIT then
+        M.dead_at = game_time                                    -- (again only after another DEAD_WAIT)
+        if M.respawn("dead for too long") then return end
+    end
+    if M.wait then
+        if P2 and (P2.SpawnAt or -100) >= M.wait then M.wait, M.tries = nil, nil
+        elseif game_time - M.wait > M.SPAWN_WAIT then
+            M.tries = (M.tries or 0) + 1
+            if M.tries > 2 then M.wait, M.tries = nil, nil else M.respawn("no spawn after the reload") end
+        end
+    end
 end
 
 -- 1.7.7: is there floor under (x, y) near height z? (line trace straight down)
@@ -2883,38 +3402,214 @@ function Game.tp_floor(x, y, z)
     local pawn = Game.pawn
     local ksl = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
     if not (valid(pawn) and ksl) then return false end
-    local hit = {}
+    local hit = POUT()
     local ok = try(function() return ksl:LineTraceSingle(pawn, { X = x, Y = y, Z = z + 60 }, { X = x, Y = y, Z = z - 300 },
         0, false, { pawn }, 0, hit, true, { R = 1, G = 0, B = 0, A = 1 }, { R = 0, G = 1, B = 0, A = 1 }, 0) end)
     return ok == true
 end
--- next to the friend: behind them (their facing) if there is floor there - the old fixed spot (60 cm in world X)
--- was often inside a wall or past a ledge; else on their own spot
-local function tp_place(st)
+-- (place 12-22, "teleported into the wall": the old spot was 80 cm behind the friend if there was any floor - also when a wall was in
+-- between, the floor of the next room or of the outside counted.) Now a body of our own size is moved (capsule trace, what blocks
+-- players) from the friend's own spot outwards: what it reaches is on his side of every wall. His exact spot is the last resort.
+-- sweep: nil = free all the way, else how far it got in cm (0 = does not even fit at the start)
+Game.tpx = { hit = {}, C1 = { R = 1, G = 0, B = 0, A = 1 }, C2 = { R = 0, G = 1, B = 0, A = 1 } }
+function Game.tpx.sweep(S, ax, ay, az, bx, by, bz)
+    local X = Game.tpx
+    for k in pairs(X.hit) do X.hit[k] = nil end                    -- (UE4SS keeps every out table it is given: always the same one)
+    local r = S.ksl:CapsuleTraceSingleByProfile(S.pawn, { X = ax, Y = ay, Z = az }, { X = bx, Y = by, Z = bz }, S.r, S.h, S.prof,
+        false, S.skip, 0, X.hit, true, X.C1, X.C2, 0)
+    if r ~= true then return nil end
+    return (tonumber(X.hit.Time) or 0) * math.sqrt((bx - ax) ^ 2 + (by - ay) ^ 2 + (bz - az) ^ 2)
+end
+-- st = the friend's state (z: 88 above his feet, also crouched). -> { x, y, z (our centre), floor, own (his exact spot), fits }
+-- bad: directions already tried in vain (tpx.go)
+function Game.tpx.find(st, bad)
+    local pawn = Game.pawn
+    local ksl = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
+    if not (valid(pawn) and valid(ksl)) then return nil end
+    local sweep, cap = Game.tpx.sweep, pawn.CapsuleComponent
+    local hh = tonumber(cap:GetScaledCapsuleHalfHeight()) or 88
+    local S = { ksl = ksl, pawn = pawn, prof = FName("Pawn"), r = (tonumber(cap:GetScaledCapsuleRadius()) or 40) - 5, h = hh - 1, skip = { pawn } }
+    -- (5 cm slimmer: he leans on a wall, touching it - LIVE Chapter 1: with 1 cm every direction was "blocked")
+    for _, q in pairs(Puppets) do for _, k in ipairs({ "solid", "boost" }) do local a = q.f2 and q.f2[k]; if valid(a) then S.skip[#S.skip + 1] = a end end end
+    local x, y, z0 = st.x, st.y, nil
+    for _, up in ipairs({ 1, 15, 30, 45 }) do                      -- (a lift / floor a little higher here than at the friend's)
+        local z = st.z - 88 + hh + up
+        if (sweep(S, x, y, z, x, y, z + 1) or 1) > 0 then z0 = z; break end
+    end
+    if not z0 then return { x = x, y = y, z = st.z - 88 + hh + 2, floor = Game.tp_floor(x, y, st.z), own = true, fits = false, hh = hh } end
+    local d0 = sweep(S, x, y, z0, x, y, z0 - (((st.flags or 0) & 8) ~= 0 and 500 or 150))      -- (8 = he is in the air)
+    local ref, best = z0 - (d0 or 0), nil                            -- ref: our centre when standing on his floor
+    for _, lift in ipairs({ 5, 30, 2 }) do                           -- (5: over an uneven floor; 30: up a step / a ramp; 2: low ceiling)
+        if not best and not sweep(S, x, y, ref + 1, x, y, ref + 1 + lift) then
+            for _, deg in ipairs({ 180, 135, 225, 90, 270, 45, 315, 0 }) do      -- behind him first
+                local r = math.rad((tonumber(st.yaw) or 0) + deg)
+                local c, s, z = math.cos(r), math.sin(r), ref + lift
+                local got = bad and bad[deg] and 0 or sweep(S, x, y, z, x + c * 90, y + s * 90, z)
+                local free = got and got - 8 or 90
+                if free >= 50 and free > (best and best.free + 10 or 0) then
+                    local d = sweep(S, x + c * free, y + s * free, z, x + c * free, y + s * free, ref - 60)
+                    if d then best = { x = x + c * free, y = y + s * free, z = z - d + 2, floor = true, fits = true, free = free, hh = hh, x0 = x, y0 = y, z0 = z, deg = deg } end
+                end
+                if best and best.free >= 80 then break end
+            end
+        end
+    end
+    return best or { x = x, y = y, z = d0 and ref + 2 or z0, floor = d0 ~= nil, own = true, fits = true, hh = hh }
+end
+-- is there something under us to stand on? Also when only the game's own walking says so (LIVE Chapter 2: the floor of some vents is
+-- invisible and blocks nothing but the player)
+function Game.tpx.under(l)
+    if Game.tp_floor(l.X, l.Y, l.Z) then return true end
+    local cm = Game.pawn.CharacterMovement
+    return game_time - (Tp and Tp.hold_at or 0) > 0.3 and tonumber(cm.MovementMode) == 1 and valid(Game.pawn.BasedMovement.MovementBase)
+end
+function Game.tpx.spot(st)
+    local ok, r = pcall(Game.tpx.find, st)
+    if ok and r then return r end
+    if not ok then log("teleport: spot search failed: %s", tostring(r)) end
+    return { x = st.x, y = st.y, z = st.z + 2, floor = Game.tp_floor(st.x, st.y, st.z), own = true, fits = true }
+end
+-- our own crouch (before a teleport into a vent) / up again: the engine's (Chapters 3-5) and Chapter 2's only get up where there is
+-- room, Chapter 1's (LIVE) stands up into the ceiling: there we look first. true = no room yet, ask again
+function Game.tpx.crouch(on)
+    local p = Game.pawn
+    if CHAPTER == 1 then
+        if on then if p.IsCrouching ~= true then p["Start Crouch"](p) end return end
+        if p.IsCrouching ~= true then return end
+        local cap, l = p.CapsuleComponent, p:K2_GetActorLocation()
+        local S = { ksl = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary"), pawn = p, prof = FName("Pawn"),
+            r = cap:GetScaledCapsuleRadius() - 1, h = cap:GetScaledCapsuleHalfHeight() - 1, skip = { p } }
+        if Game.tpx.sweep(S, l.X, l.Y, l.Z + 1, l.X, l.Y, l.Z + 100) then return true end
+        p["End Crouch"](p)
+    elseif CHAPTER == 2 then p["Wants To Crouch?"] = on == true           -- (its own crouch: 88 -> 40 in 0.3 s)
+    elseif CHAPTER >= 3 then if on then p:Crouch(false) else p:UnCrouch(false) end end
+end
+-- the last metre is walked by the real body (sweep = stops at whatever really blocks it), friends' solid bodies out of the way meanwhile
+-- (LIVE Chapter 2: its player is a collision type of its own, some things block only that) - stopped early: the next direction, 4 at most
+function Game.tpx.go(pawn, sp, st)
+    local bad = {}
+    for try_n = 1, 4 do
+        pawn:K2_SetActorLocation({ X = sp.x0 or sp.x, Y = sp.y0 or sp.y, Z = sp.z0 or sp.z }, false, POUT(), true)
+        if not sp.x0 then return sp end
+        for _, q in pairs(Puppets) do
+            for _, k in ipairs({ "solid", "boost" }) do
+                local a = q.f2 and q.f2[k]
+                if valid(a) and q.f2[k .. "_coll"] then a:SetActorEnableCollision(false); q.f2[k .. "_coll"] = nil end      -- (nil: Cab switches it on again next frame)
+            end
+        end
+        pawn:K2_SetActorLocation({ X = sp.x, Y = sp.y, Z = sp.z0 }, true, POUT(), true)
+        local l = pawn:K2_GetActorLocation()
+        local far = math.sqrt((l.X - sp.x0) ^ 2 + (l.Y - sp.y0) ^ 2)
+        if far >= 50 or try_n == 4 then
+            pawn:K2_SetActorLocation({ X = l.X, Y = l.Y, Z = sp.z }, true, POUT(), true)
+            sp.x, sp.y = l.X, l.Y
+            return sp
+        end
+        bad[sp.deg] = true
+        sp = Game.tpx.find(st, bad) or sp
+    end
+end
+local function tp_place(st, sp)
     local pawn = Game.pawn
     if not valid(pawn) then return end
-    local yr = math.rad(tonumber(st.yaw) or 0)
-    local x, y = st.x, st.y
-    for _, deg in ipairs({ 180, 90, 270, 0 }) do      -- behind, beside, in front: the first with floor
-        local r = yr + math.rad(deg)
-        local ax, ay = st.x + math.cos(r) * 80, st.y + math.sin(r) * 80
-        if Game.tp_floor(ax, ay, st.z) then x, y = ax, ay; break end
-    end
-    pcall(function() pawn:K2_SetActorLocation({ X = x, Y = y, Z = st.z + 30 }, false, {}, true) end)
+    sp = sp or Game.tpx.spot(st)
+    Game.mv.free(pawn)
+    local ok, r = pcall(Game.tpx.go, pawn, sp, st)
+    if not ok then log("teleport: %s", tostring(r)) else sp = r or sp end
+    local x, y, z = sp.x, sp.y, sp.z
     pcall(function() pawn.CharacterMovement.Velocity = { X = 0, Y = 0, Z = 0 } end)
+    local d = math.sqrt((x - st.x) ^ 2 + (y - st.y) ^ 2)
+    if d < 78 then Game.tpx.own_at = game_time end               -- (inside the friend's solid body: off until we stepped out, Cab.solid)
+    log("teleport: %s, %.0f cm from the friend, floor %s", sp.own and "his own spot" or "beside him", d, tostring(sp.floor))
+    -- 1.9.0 (Chapter 5): the game streams areas in by itself, so the floor at the friend can be missing (or have
+    -- no collision yet) for a moment after we land: hold us there without gravity until there is floor
+    if (CHAPTER == 5 or CHAPTER == 2 or not sp.floor) and Tp then
+        local cm = try(function() return pawn.CharacterMovement end)
+        if valid(cm) then
+            if Tp.grav == nil then Tp.grav = try(function() return cm.GravityScale end) or 1.0 end
+            pcall(function() cm.GravityScale = 0 end)
+            Tp.hold_at, Tp.hold_x, Tp.hold_y, Tp.hold_z, Tp.floor_n = game_time, x, y, z, 0
+        end
+    end
+end
+-- 1.9.0: gravity back after a Chapter 5 hold (every way a teleport ends goes through here)
+function Game.tp_release()
+    if Tp and Tp.grav ~= nil then
+        local g = Tp.grav
+        pcall(function() Game.pawn.CharacterMovement.GravityScale = g end)
+        Tp.grav, Tp.hold_at = nil, nil
+    end
 end
 
+-- (place 12-22) no floor there: back to where the teleport started (standing on something that moved on meanwhile - a cable car: with it)
+function Game.tpx.back()
+    local f, b = Tp.from, Tp.fb
+    log("teleport: no floor at the friend - back to where you were")
+    tp_say("No floor at the friend yet - you were put back. Try F6 again in a moment.")
+    local c = b and try(StaticFindObject, b.path)              -- (by name: the thing may have been streamed out meanwhile)
+    if valid(c) then
+        local l = c:K2_GetComponentLocation()
+        f = { X = f.X + l.X - b.X, Y = f.Y + l.Y - b.Y, Z = f.Z + l.Z - b.Z }
+    end
+    Game.tp_release()
+    pcall(function() Game.pawn:K2_SetActorLocation({ X = f.X, Y = f.Y, Z = f.Z + 20 }, false, POUT(), true) end)
+    pcall(function() Game.pawn.CharacterMovement.Velocity = { X = 0, Y = 0, Z = 0 } end)
+    Tp = nil
+end
+table.insert(Handlers.unload, function() Game.tpx.up_at = nil; if Tp then Tp.fb = nil end end)
+-- (core 12-18, "after a death 20 s+ loading": noku died, the game reloaded at his own checkpoint, then F6 to sleep (checkpoint 32)
+-- restarted the whole level a second time. F6 while dead now only saves the furthest friend's checkpoint: the game's own
+-- death reload starts there - one load. A friend who is not further: as before (F6 after the respawn).)
+function Game.dead_follow()
+    local P2 = _G.PoppyCoop
+    if not (P2 and P2.cp_info and P2.respawn_at_cp) then return false end
+    local _, mine = P2.cp_info()
+    local best, bst
+    for id, pl in pairs(Net.players) do
+        local st = id ~= BUDDY_ID and id ~= PLAY_ID and tp_target(id)
+        if st and st.cp and st.cp > (mine or -1) and (not bst or st.cp > bst.cp) then best, bst = id, st end
+    end
+    if not best then return false end
+    if Game.dead_cp == bst.cp then return true end                -- (pressed twice)
+    -- (review 12-19: not for a friend on the train: tp_refuse only answers "boarding..." for a dead player. Save the checkpoint, F6 after the respawn boards)
+    local rides = tostring(Net.players[best].state or ""):find(" Y=BP_Train", 1, true)
+    if P2.tp_refuse and not rides then
+        local okr, why = pcall(P2.tp_refuse, best, bst.cp)
+        if okr and why then tp_say(why); return true end
+    end
+    local ok, r = pcall(P2.respawn_at_cp, bst.cp, true)
+    if not (ok and r) then return false end
+    Game.dead_cp = bst.cp
+    local name = Net.players[best].name or ("player " .. best)
+    tp_say(("You respawn at %s's checkpoint (%d)"):format(name, bst.cp))
+    Follow = { name = name, phase = "restart", t = game_time + 20 }   -- (after the respawn: to the friend, as F6 does; the unload starts it)
+    return true
+end
 -- Start a teleport: pick the friend, then tp_tick loads their area first and teleports when it's there.
 local function teleport_to_friend(want, auto)
     if not valid(Game.pawn) then return end
     -- one teleport at a time, at most one per second: a held F6 (key repeat) teleported ~10 times a second and
     -- loaded areas over and over (a Chapter 2 crash report, 1.6.3)
+    if CHAPTER == 5 and Tp and not auto and game_time - (Net.tp_at or 0) >= 1 then TpReq = want; return end   -- (ch5 12-24: "F6 again: to Ann in level 9" was pressed while the last teleport still watches the floor: right after it)
     if Tp or (Net.tp_at and game_time - Net.tp_at < 1) then return end
     Net.tp_at = game_time
+    -- Chapter 2: a dead player is not teleported (the body hung in the air at the friend until the respawn)
+    if CHAPTER == 2 and Game.dead then
+        local okd, done = false, false
+        if not auto then okd, done = pcall(Game.dead_follow) end
+        if not auto and not (okd and done) then tp_say("You are dead - F6 works again after the respawn") end
+        return
+    end
+    if CHAPTER == 2 and Game.mv.wait and game_time - Game.mv.wait > 10 and not auto and Game.mv.respawn("F6 on a stuck loading screen") then return end
     local ids = {}
     for id, pl in pairs(Net.players) do
         local name_ok = type(want) ~= "string" or (pl.name or ""):lower() == want:lower()
         if id ~= BUDDY_ID and id ~= PLAY_ID and name_ok and tp_target(id) then ids[#ids + 1] = id end
+    end
+    if CHAPTER == 5 and not auto then                            -- (ch5 12-23) a friend in another level: F6 loads it (coop_ch5w)
+        local W5 = (_G.PoppyCoop or {}).W5
+        local ok5, r5 = pcall(function() return W5.T5.press(want, ids) end)
+        if not ok5 then log("level teleport: %s", tostring(r5)) elseif r5 then return end
     end
     if #ids == 0 then
         local P3 = _G.PoppyCoop
@@ -2932,13 +3627,42 @@ local function teleport_to_friend(want, auto)
             or "Nobody to teleport to (others are dead, loading or in another map)")
         return
     end
-    table.sort(ids)
+    -- (core 12-18, 4 players: F6 went to the lowest player number first - an AFK friend far behind at Wack-A-Wuggy -
+    -- "tp is weird with many players". Now the first press goes to whoever is furthest (checkpoint), active players
+    -- (moved in the last 90 s) before idle ones, then the one with most friends around; pressing again within 20 s
+    -- goes to the next one in that order.)
+    local R = Game.tprank or {}
+    Game.tprank = R
+    local function score(id)
+        local st = tp_target(id)
+        local near = 0
+        for o, opl in pairs(Net.players) do
+            local s2 = o ~= id and opl.state and parse_state(opl.state)
+            if s2 and st and (s2.x - st.x) ^ 2 + (s2.y - st.y) ^ 2 < 3000 * 3000 then near = near + 1 end
+        end
+        local idle = R[id] and R[id].t and game_time - R[id].t > 90
+        -- (ch2 12-24, LIVE: "press F6 to get on" went to the third player on the platform) whoever rides the train comes first while we do not
+        local P4 = _G.PoppyCoop
+        local ride = CHAPTER == 2 and P4 and P4.TrainGo and P4.TrainGo.last ~= true and tostring(Net.players[id].state or ""):find(" Y=BP_Train", 1, true)
+        -- (LIVE 12-24: F6 put a player alone on the train - the "rider" had been in the main menu for 10 minutes) silent friends come last
+        local age = CHAPTER == 2 and game_time - (Net.players[id].state_time or -100) or 0
+        return ((st and st.cp) or -1) * 100 + (idle and 0 or 50) + near + (ride and age < 5 and 10000 or 0) - (age > 20 and 5000 or 0)
+    end
+    local sc = {}
+    for _, id in ipairs(ids) do sc[id] = score(id) end
+    table.sort(ids, function(a, b) if sc[a] ~= sc[b] then return sc[a] > sc[b] end return a < b end)
     local pick = ids[1]
-    if TpLast then for _, id in ipairs(ids) do if id > TpLast then pick = id; break end end end
-    TpLast = pick
+    if TpLast and Game.tp_last_at and game_time - Game.tp_last_at < 20 and not auto then
+        for i, id in ipairs(ids) do if id == TpLast then pick = ids[i % #ids + 1]; break end end
+    end
+    TpLast, Game.tp_last_at, Game.tp_pick = pick, game_time, pick
     local name = Net.players[pick].name or ("player " .. pick)
     local P2 = _G.PoppyCoop
     local st = tp_target(pick)
+    if (CHAPTER == 2 or CHAPTER == 5) and st and P2 and P2.tp_refuse then     -- (coop_world: passed chase section, moving train; coop_ch5w: friend in a cutscene)
+        local okr, why = pcall(P2.tp_refuse, pick, st.cp)
+        if okr and why then tp_say(why); return end
+    end
     if CHAPTER == 2 and not Follow and st and st.cp and P2 and P2.cp_info and P2.respawn_at_cp then
         local _, mine = P2.cp_info()
         if st.cp > mine then
@@ -2952,10 +3676,57 @@ local function teleport_to_friend(want, auto)
     end
     Tp = { id = pick, name = name, phase = "load", t0 = game_time, tries = 0,
            from = try(function() return Game.pawn:K2_GetActorLocation() end) }
+    pcall(function()
+        local b = Game.pawn.BasedMovement.MovementBase
+        local l = valid(b) and b:K2_GetComponentLocation()
+        if l then Tp.fb = { path = b:GetFullName():match("^%S+ (.+)$"), X = l.X, Y = l.Y, Z = l.Z } end
+    end)
     tp_say("Loading " .. name .. "'s area...")
     do local P0 = _G.PoppyCoop; if P0 and P0.hush then P0.hush(CHAPTER == 1 and 8 or 3) end end   -- 1.7.7: 8 -> 3 s (presses were lost)   -- areas change now: hooks stay quiet (P.Quiet)
 end
 
+-- (core 12-20, "pulled to the Mommy end, fell out of bounds: the area was not loaded at mine"): after the follow's restart our player
+-- stands at the friend's checkpoint while its area may still be loading: held there (no gravity) until there is floor under him
+-- 3 checks in a row, at most 20 s (then F6's own load + floor check takes over). true = still holding
+function Game.mv.spawn_hold(F)
+    if CHAPTER ~= 2 or F.held then return false end
+    -- first the game's own spawn at the checkpoint (LIVE up to 7 s after the load; the old fixed 3 s teleported before it on a slow PC)
+    local P2 = _G.PoppyCoop
+    if F.load_at and (P2.SpawnAt or -100) < F.load_at and game_time - F.load_at < 20 then return true end
+    local pawn = Game.pawn
+    local cm = pawn.CharacterMovement
+    local l = pawn:K2_GetActorLocation()
+    local h = F.hold
+    if h and F.hold_ad ~= pawn:GetAddress() then h = nil end
+    if not h then
+        local g = tonumber(cm.GravityScale) or 1
+        h = { x = l.X, y = l.Y, z = l.Z, g = g > 0 and g or 1, t = game_time, n = 0, at = -1 }
+        F.hold, F.hold_ad = h, pawn:GetAddress()
+    end
+    if game_time - h.at < 0.1 then return true end
+    h.at = game_time
+    local d2 = (l.X - h.x) ^ 2 + (l.Y - h.y) ^ 2
+    if d2 > 300 * 300 or l.Z > h.z + 300 then h.x, h.y, h.z, h.n = l.X, l.Y, l.Z, 0 end       -- (the game put us at its checkpoint only now)
+    local floor = Game.mv.floor_z(h.x, h.y, h.z + 20, 600)
+    h.n = floor and h.n + 1 or 0
+    if h.n >= 3 or game_time - h.t > 20 then
+        F.held = true
+        if h.off then
+            if l.Z < h.z - 30 then pawn:K2_SetActorLocation({ X = h.x, Y = h.y, Z = h.z }, false, POUT(), true) end
+            cm.Velocity = { X = 0, Y = 0, Z = 0 }
+            cm.GravityScale = h.g
+            log("follow: %s after %.1f s", floor and "floor loaded, let go" or "still no floor, going on", game_time - h.t)
+        end
+        return false
+    end
+    if not floor then
+        if not h.off then h.off = true; log("follow: no floor at the checkpoint yet - holding"); tp_say("Loading the area...") end
+        cm.GravityScale = 0
+        cm.Velocity = { X = 0, Y = 0, Z = 0 }
+        if l.Z < h.z - 30 then pawn:K2_SetActorLocation({ X = h.x, Y = h.y, Z = h.z }, false, POUT(), true) end
+    end
+    return true
+end
 local function follow_tick()
     if not Follow then return end
     if Follow.phase == "restart" then
@@ -2964,22 +3735,31 @@ local function follow_tick()
     end
     if not valid(Game.pawn) or Game.loading then Follow.t = nil; return end
     Follow.t = Follow.t or game_time
+    if Game.mv.spawn_hold(Follow) then Follow.t = game_time; return end
     if game_time - Follow.t < FOLLOW_SETTLE then return end
     local name = Follow.name
     Follow = nil
     teleport_to_friend(name)
 end
-table.insert(Handlers.unload, function() if Follow then Follow.phase, Follow.t = "loading", nil end end)
+table.insert(Handlers.unload, function() if Follow then Follow.phase, Follow.t, Follow.load_at = "loading", nil, game_time end end)
+table.insert(Handlers.unload, function() if CHAPTER == 2 then Tp, Game.mv.pull = nil, nil end end)
 -- coop_world: a friend just finished a chase we are still in -> follow them (same as F6)
 _G.PoppyCoop_follow = function(id)
     local pl = Net.players[id]
     if pl and pl.name and not Follow and not Tp then teleport_to_friend(pl.name) end
 end
 
+function Game.tp_busy() return Tp ~= nil or Follow ~= nil end
 local function tp_tick()
+    if Game.tpx.up_at and game_time > Game.tpx.up_at then Game.tpx.up_at = nil
+        if valid(Game.pawn) then
+            local ok, again = pcall(Game.tpx.crouch, false)
+            if ok and again then Game.tpx.up_at = game_time + 0.5 end
+        end
+    end
     if not Tp then return end
     local st = tp_target(Tp.id)
-    if not st or not valid(Game.pawn) then tp_say("Teleport cancelled"); Tp = nil; return end
+    if not st or not valid(Game.pawn) or (CHAPTER == 2 and Game.dead) then Game.tp_release(); tp_say("Teleport cancelled"); Tp = nil; return end
     local P2 = _G.PoppyCoop
     if Tp.phase == "load" then
         local ready, pending, which = true, 0, ""
@@ -2992,25 +3772,68 @@ local function tp_tick()
         if P2 and P2.LoadPace then P2.LoadPace.next_at, P2.LoadPace.quiet_until = 0, 0 end
         if ready and game_time - (Tp.fl_at or 0) < 0.25 then return end   -- floor traces 4x a second, not every frame
         Tp.fl_at = game_time
+        local sp = nil
         if ready then
-            local yr = math.rad(tonumber(st.yaw) or 0)
-            local floor = false
-            for _, a in ipairs({ 180, 90, 270, 0 }) do       -- behind, beside, in front (not ON the friend's own block)
-                local r = yr + math.rad(a)
-                if Game.tp_floor(st.x + math.cos(r) * 80, st.y + math.sin(r) * 80, st.z) then floor = true; break end
+            -- (place 12-22) the friend rides a cable car: ours goes to where his is first, st = his spot inside ours (coop_ch3)
+            if P2 and P2.tp_ride then
+                local ok, r = pcall(P2.tp_ride, Tp.id, st)
+                if not ok then log("teleport: ride %s", tostring(r)) end
+                if ok and r == "area" then Game.tp_release(); Tp = nil; return end
             end
-            if not floor then ready, which = false, "floor" end
+            sp = Game.tpx.spot(st)
+            -- he is crouched in a vent, too low for us standing: crouch first, then go
+            if not sp.fits and (st.flags & 1) ~= 0 and (sp.hh or 0) > 60 and Game.tpx.crouch and game_time - (Tp.low_at or game_time) < 2 then
+                Tp.low_at = Tp.low_at or game_time
+                pcall(Game.tpx.crouch, true)
+                Game.tpx.up_at = game_time + 3
+                return
+            end
+            if not sp.floor then ready, which = false, "floor" end
         end
         if not ready and game_time - Tp.t0 < TP_LOAD_WAIT then return end
+        -- Chapter 2: everything is loaded but there is no floor at the friend in OUR world (they stand on a train / lift that is
+        -- somewhere else here, or they are falling): never jump into the void (12-17 18:30-18:32: fell through, flew over the map)
+        if CHAPTER == 2 and not ready then
+            log("teleport: refused, %d area(s) loading, missing: %s", pending, tostring(which))
+            tp_say(("Can't get to %s right now - no floor there yet. Try again in a moment."):format(Tp.name))
+            Game.tp_release()
+            Tp = nil
+            return
+        end
         if not ready then log("teleport: %d area(s) still loading, teleporting anyway: %s", pending, tostring(which)) end
-        tp_place(st)
+        tp_place(st, sp)
+        if Tp.low_at then Game.tpx.up_at = game_time + 0.8 end      -- (the vent's ceiling keeps us down; in the open we get up)
         Tp.phase, Tp.t1, Tp.z = "guard", game_time, st.z
         if Tp.tries == 0 then tp_say("Teleported to " .. Tp.name) end
+        if CHAPTER == 2 then Game.mv.wait, Game.mv.tries = nil, nil end      -- (12-20, live: we play, so the reload did work - "stuck" threw us back a minute later)
+        return
+    end
+    -- 1.9.0 (Chapter 5): held without gravity - let go once there is floor under us 3 checks in a row (or 4 s)
+    if Tp.hold_at then
+        if game_time - (Tp.hc_at or 0) >= 0.15 then
+            Tp.hc_at = game_time
+            local here = try(function() return Game.pawn:K2_GetActorLocation() end)
+            pcall(function() Game.pawn.CharacterMovement.Velocity = { X = 0, Y = 0, Z = 0 } end)
+            if here and try(Game.tpx.under, here) then Tp.floor_n = Tp.floor_n + 1 else Tp.floor_n = 0 end
+            if here and here.Z < Tp.hold_z - 150 then     -- slid/pushed down anyway: back up
+                pcall(function() Game.pawn:K2_SetActorLocation({ X = Tp.hold_x, Y = Tp.hold_y, Z = Tp.hold_z }, false, POUT(), true) end)
+            end
+        end
+        -- 1.9.4: each retry holds longer - the floor answers the check before the player can stand on it (seen in
+        -- logs: let go after 0.45 s, then a 2.5 m fall, again and again): 0.45 s, 1.05 s, 1.65 s ... / 4 s, 6 s, 8 s ...
+        if Tp.floor_n >= 3 + 4 * Tp.tries or game_time - Tp.hold_at > 4 + 2 * Tp.tries then
+            if CHAPTER ~= 5 and Tp.floor_n == 0 and Tp.from then return Game.tpx.back() end      -- (never let go over nothing)
+            Game.tp_release()
+            Tp.t1 = game_time                               -- the fall guard starts now
+        end
         return
     end
     -- guard: falling far below the friend means the floor wasn't there yet - put us back on it
     local z = try(function() return Game.pawn:K2_GetActorLocation().Z end)
-    if z and z < Tp.z - TP_FALL and Tp.tries < 3 then
+    local fall = CHAPTER == 5 and 250 or TP_FALL           -- 1.9.0: Chapter 5 catches a fall sooner (floors are closer)
+    local max_tries = CHAPTER == 5 and 5 or 3
+    local low = math.min(Tp.z, st.z)                       -- (place 12-22: he may ride down meanwhile, we with him)
+    if z and z < low - fall and Tp.tries < max_tries then
         Tp.tries = Tp.tries + 1
         log("teleport: fell through (z %.0f vs %.0f), placing again (%d)", z, Tp.z, Tp.tries)
         tp_place(st)
@@ -3018,16 +3841,10 @@ local function tp_tick()
         return
     end
     -- 1.7.7: still falling after 3 tries: back to where the teleport started instead of falling out of the map
-    if z and z < Tp.z - TP_FALL and Tp.from then
-        local f = Tp.from
-        log("teleport: no floor at the friend - back to where you were")
-        tp_say("No floor at the friend yet - you were put back. Try F6 again in a moment.")
-        pcall(function() Game.pawn:K2_SetActorLocation({ X = f.X, Y = f.Y, Z = f.Z + 20 }, false, {}, true) end)
-        pcall(function() Game.pawn.CharacterMovement.Velocity = { X = 0, Y = 0, Z = 0 } end)
-        Tp = nil
-        return
+    if z and z < low - fall and Tp.from then
+        return Game.tpx.back()
     end
-    if game_time - Tp.t1 > TP_GUARD then Tp = nil end
+    if game_time - Tp.t1 > TP_GUARD then Game.tp_release(); Tp = nil end
 end
 -- Ping (default T): marks the spot you look at for everyone - a red "! name" for 6 s and a message with the
 -- distance. Line trace from the camera (UE4SS fills the HitResult out-parameter table).
@@ -3045,13 +3862,13 @@ function Ping.ping_target()
     local pc = valid(pawn) and try(function() return pawn:GetController() end)
     local cm = pc and try(function() return pc.PlayerCameraManager end)
     if not valid(cm) then return nil end
-    local loc, rot = cm:GetCameraLocation(), cm:GetCameraRotation()
+    local loc, rot = cm:GetCameraLocation(), ROTIN(cm:GetCameraRotation())
     local mml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
     local ksl = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
     local f = mml:GetForwardVector(rot)
     local a = { X = loc.X + f.X * 40, Y = loc.Y + f.Y * 40, Z = loc.Z + f.Z * 40 }
     local b = { X = loc.X + f.X * Ping.RANGE, Y = loc.Y + f.Y * Ping.RANGE, Z = loc.Z + f.Z * Ping.RANGE }
-    local hit = {}
+    local hit = POUT()
     local ok = try(function() return ksl:LineTraceSingle(pawn, a, b, 0, false, { pawn }, 0, hit, true,
         { R = 1, G = 0, B = 0, A = 1 }, { R = 0, G = 1, B = 0, A = 1 }, 0) end)
     local p = ok == true and hit.ImpactPoint or b
@@ -3079,7 +3896,13 @@ _G.PoppyCoop_ping = function() Ping.req = true end          -- console/dev
 -- floats above the sender's figure for a few seconds. Without the UI, Y cycles the phrases (sent 1.5 s after
 -- the last press) like before.
 Ping.PHRASES = { "Come here!", "Wait for me!", "Help!", "Follow me!", "Go ahead, I follow", "Over here!", "Thanks!", "Sorry!" }
-function Ping.clean(t) return (tostring(t or ""):gsub("[%c]", " "):gsub("^%s+", ""):gsub("%s+$", ""):sub(1, 120)) end
+Ping.TEXT_MAX = 120                                  -- (never cut inside a UTF-8 character)
+function Ping.cut(t, n)
+    if #t <= n then return t end
+    while n > 0 and (t:byte(n + 1) or 0) & 0xC0 == 0x80 do n = n - 1 end
+    return t:sub(1, n)
+end
+function Ping.clean(t) return Ping.cut((tostring(t or ""):gsub("[%c]", " "):gsub("^%s+", ""):gsub("%s+$", "")), Ping.TEXT_MAX) end
 function Ping.chat_press()
     local P2 = _G.PoppyCoop
     if P2 and P2.chat_toggle and P2.UI and P2.UI.state ~= "off" then P2.chat_toggle(); return end
@@ -3171,45 +3994,131 @@ function Ping.spectate_tick()
         sp.cam = try(function() return world:SpawnActor(cls, { X = best.x, Y = best.y, Z = best.z + 150 }, { Pitch = 0, Yaw = 0, Roll = 0 }) end)
         if not valid(sp.cam) then return end
         pcall(function() pc:SetViewTargetWithBlend(sp.cam, 0.6, 0, 0, false) end)
-        Ping.ping_popup("watching your friend until you respawn", "me")
+        local ahead, P3k = false, _G.PoppyCoop   -- (core 12-18: F6 while dead = respawn at the furthest friend's checkpoint)
+        do
+            local P3 = _G.PoppyCoop
+            local mine = CHAPTER == 2 and P3 and P3.cp_info and select(2, P3.cp_info()) or nil
+            for id in pairs(mine and Net.players or {}) do local s3 = tp_target(id); if s3 and s3.cp and s3.cp > mine then ahead = true end end
+        end
+        Ping.ping_popup(ahead and ("watching your friend until you respawn - %s: respawn at your friend's checkpoint"):format(tostring((P3k and P3k.KB or {}).teleport or "F6"))
+            or "watching your friend until you respawn", "me")
     end
     -- 2.6 m behind and 1.2 m above the friend, looking at their head
     local yaw = math.rad(best.yaw or 0)
     local cx, cy, cz = best.x - math.cos(yaw) * 260, best.y - math.sin(yaw) * 260, best.z + 120
     local dx, dy, dz = best.x - cx, best.y - cy, (best.z + 40) - cz
-    local rot = { Pitch = math.deg(math.atan(dz, math.sqrt(dx * dx + dy * dy))), Yaw = math.deg(math.atan(dy, dx)), Roll = 0 }
-    pcall(function() sp.cam:K2_SetActorLocationAndRotation({ X = cx, Y = cy, Z = cz }, rot, false, {}, true) end)
+    local rot = ROT(math.deg(math.atan(dz, math.sqrt(dx * dx + dy * dy))), math.deg(math.atan(dy, dx)), 0)
+    pcall(function() sp.cam:K2_SetActorLocationAndRotation({ X = cx, Y = cy, Z = cz }, rot, false, POUT(), true) end)
+end
+-- (core 12-20, "i swing uncontrollably fast, only after the Statues"): the game's own swing: rope and pull are forces worked out once per
+-- frame. On long frames (measured with real input on SwingHandles_2: 12-20 fps, so also every hitch) they overshoot: 2750-4370 cm/s up
+-- and down instead of at most 1210 (35-50 fps, with and without the mod), and a pull up throws the player down. While he swings, a frame
+-- longer than SWING_DT gets a heavier player (force / mass = the same push as at 1/SWING_DT fps; gravity does not change): measured
+-- 1126 cm/s at 12 fps, the pull ends as high as at 50 fps. SWING_MAX is only the net below it. Normal frames: nothing is touched.
+Game.mv.SWING_DT, Game.mv.SWING_MAX = 0.03, 1300
+function Game.mv.swing_tick(dt)
+    local M, pawn = Game.mv, Game.pawn
+    local on = try(function() return pawn["Currently Rope Swinging"] end) == true
+    if on then M.sw_at = game_time elseif not M.sw_at then return end
+    local cm = pawn.CharacterMovement
+    local ad = pawn:GetAddress()
+    if M.sw_ad ~= ad then M.sw_ad, M.sw_mass, M.sw_set = ad, tonumber(cm.Mass) or 100, nil end      -- (a new pawn has its own mass)
+    if on then                                            -- (the engine's own frame time: our dt is 16 ms after a frame over 0.5 s)
+        local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
+        dt = gs and tonumber(try(function() return gs:GetWorldDeltaSeconds(pawn) end)) or dt
+    end
+    local want = on and M.sw_mass * math.max(1, (dt or 0) / M.SWING_DT) or M.sw_mass
+    if want ~= (M.sw_set or M.sw_mass) then cm.Mass, M.sw_set = want, want end
+    if not on and game_time - M.sw_at > 0.3 then M.sw_at, M.sw_v = nil, nil; return end
+    local v = cm.Velocity
+    local x, y, z = v.X, v.Y, v.Z
+    local sp = math.sqrt(x * x + y * y + z * z)
+    local lim = math.max(M.SWING_MAX, (M.sw_v or sp) + 1500 * math.min(dt or 0, 0.1))               -- (a fall may go on getting faster)
+    if sp > lim then
+        cm.Velocity = { X = x / sp * lim, Y = y / sp * lim, Z = z / sp * lim }
+        if game_time - (M.sw_log or -100) > 10 then M.sw_log = game_time; log("swing: the game threw us at %.0f cm/s (frame %.0f ms) - held at %.0f", sp, (dt or 0) * 1000, lim) end
+        sp = lim
+    end
+    M.sw_v = sp
 end
 -- grab a friend (Chapter 2): when your launched hand reaches a friend's figure, you are pulled to them like
 -- to a swing handle. Config grab_friend=false / "/grabfriend off" turns it off.
 Ping.CMDS.grabfriend = { key = "grab_friend", desc = "pull yourself to a friend with the hand" }
+-- 2026-12-17: one pull per shot (it was repeated every 1.5 s while the hand stayed out: faster and faster), never while
+-- the hand holds something of the game (swinging on a handle next to a friend added our launch to the game's own pull),
+-- and only as fast as the jump to the friend needs (PULL_MAX), with the speed taken out on arrival.
+-- (grab 12-21, "high jump / double jump after pulling to a friend", log: "pull 8.2 m / 4.9 m / 4.9 m" 0.2 s apart): the 12-20 repeat of a
+-- pull that stopped short launched again from where the player stood - against a door frame / wall (no way forward) that is three
+-- jumps straight up, after a long pull that landed short it is a second hop. Now ONE arc that reaches the friend (faster up to
+-- PULL_FAR on long pulls instead of a higher arc), never a second launch.
+Ping.PULL_MAX, Ping.PULL_STOP, Ping.PULL_FAR = 900, 250, 1500
+function Ping.pull_go(pawn, dx, dy, dz, d, c, n)
+    local go = d - 90                                     -- land in front of them
+    local t = math.max(0.3, math.min(0.9, go / Ping.PULL_MAX))           -- (0.9 s: at most ~1.7 m high; longer pulls go faster, not higher)
+    local sp = math.min(Ping.PULL_FAR, go / t)
+    -- (live 12-21: the game sets GravityScale 1.7 once the player is in the air and keeps it; the arc was worked out with 1.0 -> landed short)
+    local g = 980 * math.max(1.7, tonumber(pawn.CharacterMovement.GravityScale) or 1)
+    local vz = math.max(150, math.min(800, dz / t + g * t / 2))
+    pawn:LaunchCharacter({ X = dx / d * sp, Y = dy / d * sp, Z = vz }, true, true)
+    Game.mv.pull = { t = game_time, till = game_time + t + 0.2, x = c.x, y = c.y, z = c.z, n = n, sp = math.max(Ping.PULL_MAX, sp) }
+    log("pull to a friend: %.1f m", d / 100)
+end
 function Ping.grab_tick()
-    if CHAPTER ~= 2 or Config.grab_friend == false or Config.grab_friend == "false" then return end
-    if game_time < (Ping.grab_next or 0) then return end
+    if CHAPTER ~= 2 then return end
     local pawn = Game.pawn
+    local pl = Game.mv.pull
+    if pl and Game.mv.holding(pawn) then Game.mv.pull, pl = nil, nil end   -- (fix 12-18: caught a real handle: the game's swing is not capped)
+    if pl then                                            -- on the way: limit, then stop at the friend
+        local me, v = pawn:K2_GetActorLocation(), pawn.CharacterMovement.Velocity
+        local sp = math.sqrt(v.X * v.X + v.Y * v.Y)
+        local there = game_time > pl.till or (pl.x - me.X) ^ 2 + (pl.y - me.Y) ^ 2 < 130 * 130
+        local lim = there and Ping.PULL_STOP or (pl.sp or Ping.PULL_MAX)
+        if game_time - pl.t > 0.05 and (sp > lim or (there and v.Z > 0)) then   -- (arrived: no speed up any more either)
+            local k = sp > lim and lim / sp or 1
+            pawn.CharacterMovement.Velocity = { X = v.X * k, Y = v.Y * k, Z = there and math.min(v.Z, 0) or v.Z }
+        end
+        if there then Game.mv.pull = nil end
+    end
+    if Config.grab_friend == false or Config.grab_friend == "false" then Ping.shot = nil; return end
+    Ping.shot = Ping.shot or {}
     for _, h in ipairs(CH2_HANDS) do
         local a = try(function() return pawn[h.obj] end)
         local rig = a and valid(a) and try(function() local c = a["Hand Rig"]; return c:IsValid() and c or nil end)
         local hl = rig and try(function() return rig:K2_GetComponentLocation() end)
-        if hl then
-            for _, p in pairs(Puppets) do
-                local c = p.cur
-                if c and (hl.X - c.x) ^ 2 + (hl.Y - c.y) ^ 2 + (hl.Z - c.z) ^ 2 < 90 * 90 then
-                    local me = try(function() return pawn:K2_GetActorLocation() end)
-                    if me then
-                        local dx, dy, dz = c.x - me.X, c.y - me.Y, c.z - me.Z
-                        local d = math.sqrt(dx * dx + dy * dy + dz * dz)
-                        -- 1.7.7: only a hand that was really shot out (away from us) and a friend not far above/below
-                        -- (a hand resting near a figure flung players over railings)
-                        local hd = math.sqrt((hl.X - me.X) ^ 2 + (hl.Y - me.Y) ^ 2 + (hl.Z - me.Z) ^ 2)
-                        if d > 150 and hd > 250 and math.abs(dz) < 400 then
-                            local sp = math.min(1400, 400 + d * 1.2)
-                            pcall(function() pawn:LaunchCharacter({ X = dx / d * sp, Y = dy / d * sp, Z = dz / d * sp + 350 }, true, true) end)
-                            Ping.grab_next = game_time + 1.5
-                            return
-                        end
+        local sh = Ping.shot[h.tag]
+        -- (core 12-20, "nobody can pull to friends" = a 1.9.7 fault: figures are air for the game's hand, it flies THROUGH them at
+        -- 40 m/s, so "the hand stood still at the figure" was never true. Now: the hand's way between two frames passes a
+        -- figure on the way out = noted; the pull starts when the hand turns back (or stops) without having caught anything.
+        -- "Attached To Object?" of the hand = it hangs on a swing handle / lever / door: never a pull (Hand Grabbed Obj stays false there))
+        if not hl then Ping.shot[h.tag] = nil             -- the hand is back: the next shot may pull again
+        else
+            local me = pawn:K2_GetActorLocation()
+            local d2 = math.sqrt((hl.X - me.X) ^ 2 + (hl.Y - me.Y) ^ 2 + (hl.Z - me.Z) ^ 2)
+            if not sh then sh = { max = 0, x = me.X, y = me.Y, z = me.Z, at = game_time }; Ping.shot[h.tag] = sh end
+            if sh.used then                                -- this shot is used up
+            elseif try(function() return a["Attached To Object?"] end) == true then sh.used, sh.p = true, nil
+            elseif d2 > sh.max + 5 then                    -- on the way out: does this frame's stretch pass a figure?
+                local vx, vy, vz = hl.X - sh.x, hl.Y - sh.y, hl.Z - sh.z
+                local l2 = vx * vx + vy * vy + vz * vz
+                for _, p in pairs(sh.p and {} or Puppets) do
+                    local c = p.cur
+                    if c and p.tgt and (p.tgt.flags & 16) == 0 and l2 > 0 then
+                        local k = math.max(0, math.min(1, ((c.x - sh.x) * vx + (c.y - sh.y) * vy + (c.z - sh.z) * vz) / l2))
+                        local ex, ey, ez = sh.x + vx * k - c.x, sh.y + vy * k - c.y, sh.z + vz * k - c.z
+                        if ex * ex + ey * ey < 70 * 70 and math.abs(ez) < 110 then sh.p = p; break end
                     end
                 end
+                sh.max, sh.x, sh.y, sh.z, sh.at = d2, hl.X, hl.Y, hl.Z, game_time
+            elseif d2 < sh.max - 30 or game_time - sh.at > 0.12 then sh.turned = true end
+        end
+        if sh and sh.p and sh.turned then
+            local c = sh.p.cur
+            sh.p, sh.used = nil, true                     -- this shot is used up, whatever happens
+            local me = pawn:K2_GetActorLocation()
+            local dx, dy, dz = c.x - me.X, c.y - me.Y, c.z - me.Z
+            local d = math.sqrt(dx * dx + dy * dy)
+            if d > 150 and d < 4000 and math.abs(dz) < 400 and not Tp and not Game.dead and not Game.mv.holding(pawn) then
+                Ping.pull_go(pawn, dx, dy, dz, d, c, 0)
             end
         end
     end
@@ -3236,7 +4145,7 @@ Coop.on("chat", function(from, rest)
     Ping.ping_popup(msg, "chat", pl and pl.name or "?")
     local p = Puppets[from]
     if p then
-        p.say, p.say_until = (#msg > 40 and (msg:sub(1, 38) .. "...") or msg), game_time + 6
+        p.say, p.say_until = (#msg > 40 and (Ping.cut(msg, 38) .. "...") or msg), game_time + 6
         -- emote with the quick phrases: thanks / sorry = a nod, come / help / over here = arms up
         local e = ({ [1] = "cheer", [3] = "cheer", [6] = "cheer", [7] = "nod", [8] = "nod", [5] = "nod" })[i or 0]
         if e then p.emote, p.emote_until = e, game_time + 1.2 end
@@ -3296,13 +4205,29 @@ for _, k in ipairs({ "minimap", "bigmap" }) do
         end
     end
 end
+-- (core 12-18, "big map while walking": UE4SS fires a key bind only when exactly its modifier keys are down - with Shift (run)
+-- or Ctrl (crouch) held, M / F6 / Y / T did nothing. Each key is bound again with those modifiers; one press = one action
+-- (a second fire of the same key within 0.2 s is dropped, in case both variants fire.)
+KB.mods = { {}, { "SHIFT" }, { "CONTROL" }, { "SHIFT", "CONTROL" } }
+KB.fired = {}
 local function bind(name, fn)
     if not KB[name] then return end                         -- record / play without developer mode
-    pcall(function() RegisterKeyBind(Key[KB[name]], function()
+    local function cb()
         local P2 = _G.PoppyCoop
         if P2 and P2.chat_is_open and P2.chat_is_open() then return end    -- typing in the chat box
+        local t = os.clock()
+        if KB.fired[name] and t - KB.fired[name] < 0.2 then return end
+        KB.fired[name] = t
         fn()
-    end) end)
+    end
+    for i, m in ipairs(KB.mods) do
+        if i == 1 then pcall(function() RegisterKeyBind(Key[KB[name]], cb) end)
+        elseif ModifierKey then
+            local ms = {}
+            for _, k in ipairs(m) do ms[#ms + 1] = ModifierKey[k] end
+            pcall(function() RegisterKeyBind(Key[KB[name]], ms, cb) end)
+        end
+    end
 end
 bind("teleport", function() TpReq, Game.tp_auto = true, false end)
 bind("ping", function() Ping.req = true end)
@@ -3343,7 +4268,7 @@ function Ping.status()
     }
     -- where everyone is: distance and direction like a clock (12 = straight ahead)
     local my = valid(Game.pawn) and try(function() return Game.pawn:K2_GetActorLocation() end)
-    local view = valid(Game.pawn) and try(function() return Game.pawn:GetController():GetControlRotation().Yaw end)
+    local view = valid(Game.pawn) and try(function() return ROTIN(Game.pawn:GetController():GetControlRotation()).Yaw end)
     for id, pl in pairs(Net.players) do
         local st = id < 900 and pl.state and parse_state(pl.state)
         if st and my and view and #lines < 9 then
@@ -3381,6 +4306,9 @@ local function tick(dt)
     if Config.mode == "off" and not ghosts then return end
     if Config.mode ~= "off" then net_try_connect() end
     if not Net.connected then
+        -- 1.9.5: the connection dropped while a Chapter 5 teleport holds us without gravity: nothing below runs
+        -- any more, the player would float until the link is back
+        if Tp and Tp.grav ~= nil and refresh_player() then Game.tp_release(); Tp = nil; log("teleport: connection lost - let go") end
         -- offline: only the trailer ghosts run
         if ghosts and refresh_player() then
             ghost_tick(dt); update_puppets(dt)
@@ -3395,7 +4323,9 @@ local function tick(dt)
     local have = refresh_player()
     if have and ghosts then ghost_tick(dt) end
     send_accum = send_accum + dt
-    if send_accum >= 1 / Config.send_hz then
+    -- 1.9.8 (Chapter 3, "ur hand was so delayed"): while our hand is out 30 positions a second, and drawn closer behind
+    local F3 = CHAPTER == 3 and _G.PoppyCoop.Fig3
+    if send_accum >= 1 / (F3 and F3.hand_out and math.max(30, Config.send_hz) or Config.send_hz) then
         send_accum = 0
         crumb("local_state")
         local st = nil
@@ -3409,6 +4339,8 @@ local function tick(dt)
         if st then last_sent, last_sent_t = st, game_time end
         if st and game_time - (Net.rec_st or 0) > 0.5 then Net.rec_st = game_time; Net.rec_add(("%.2f S me %s"):format(game_time, st:sub(1, 200))) end
         crumb("net_poll")
+        -- (Chapter 2: our clock goes along, added after the "identical state" check - see p.hist in update_puppets)
+        if st and CHAPTER == 2 then st = ("%s T=%d"):format(st, math.floor(game_time * 1000)) end
         net_poll(st)
     end
     local c0 = os.clock()
@@ -3416,9 +4348,23 @@ local function tick(dt)
     if have then update_puppets(dt) end
     crumb("after update_puppets")
     Perf.sec.figures = (Perf.sec.figures or 0) + os.clock() - c0
-    if Game.respawn_tp_at and have and game_time > Game.respawn_tp_at then
+    -- (respawn 12-21) Chapter 2: only once the game put us at our checkpoint (1 s ago; it moved us away after an earlier teleport: "the
+    -- game checkpoint is still loading and im dying") and a friend really stands somewhere (not in his own reload): waits up to 25 s
+    local rw = CHAPTER == 2 and Game.respawn_tp_at and have and game_time > Game.respawn_tp_at
+    if rw then
+        local P2 = _G.PoppyCoop
+        rw = Game.unplaced() or game_time - ((P2 and P2.SpawnAt) or -100) < 1
+        if not rw then rw = true; for id in pairs(Net.players) do if id ~= BUDDY_ID and id ~= PLAY_ID and tp_target(id) then rw = false; break end end end
+        Game.rtp_till = Game.rtp_till or game_time + 25
+        if rw and game_time > Game.rtp_till then rw = false end
+        if not rw then Game.rtp_till = nil end
+    end
+    if Game.respawn_tp_at and have and game_time > Game.respawn_tp_at and not rw then
         Game.respawn_tp_at = nil
-        if next(Net.players) and not Tp then log("respawned: going to a friend (respawn_at_friend)"); TpReq, Game.tp_auto = true, true end
+        -- (games 12-22, G1: the respawn put us back into PJ's game, which starts again here from the line; a teleport to the friend
+        -- further on made PJ race after us and kill us - "he's so fast", "he went past you". We play it from our checkpoint, like 12-18 bug 22)
+        if CHAPTER == 2 and _G.PoppyCoop and _G.PoppyCoop.PJ and _G.PoppyCoop.PJ.run then log("respawned inside PJ's game: no teleport to a friend")
+        elseif next(Net.players) and not Tp then log("respawned: going to a friend (respawn_at_friend)"); TpReq, Game.tp_auto = true, true end
     end
     if Game.ahead_check_at and have and game_time > Game.ahead_check_at then
         Game.ahead_check_at = nil
@@ -3441,11 +4387,22 @@ local function tick(dt)
             pcall(function()
                 local gm = FindFirstOf("Chapter1_Gamemode_C")
                 gm["Save New Checkpoint"](gm, target)
+            end)
+            Game.late_load(function()                   -- (1.9.6: the restart at the late point, see Game.late_load)
                 local ks = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
                 local pc = SafeUE.player_controller()
                 ks:ExecuteConsoleCommand(pc:GetWorld(), "RestartLevel", pc)
-            end)
+            end, "load game restart")
             if P2 and P2.popup then pcall(P2.popup, ("Loading checkpoint %d%s"):format(target, who and (" (" .. who .. ")") or "")) end
+        end
+    end
+    if game_time - (Game.tprank_at or -10) > 3 then         -- (F6 order: when each friend last moved, see teleport_to_friend)
+        Game.tprank_at = game_time
+        Game.tprank = Game.tprank or {}
+        for id, pl in pairs(Net.players) do
+            local st = pl.state and parse_state(pl.state)
+            local r = Game.tprank[id]
+            if st and (not r or (st.x - r.x) ^ 2 + (st.y - r.y) ^ 2 > 150 * 150) then Game.tprank[id] = { x = st.x, y = st.y, t = game_time } end
         end
     end
     if TpReq then local w, au = TpReq, Game.tp_auto; TpReq, Game.tp_auto = false, false; if have then pcall(teleport_to_friend, w, au) end end
@@ -3462,12 +4419,22 @@ local function tick(dt)
     if have then pcall(Ping.pings_tick) end
     if Game.dead or Ping.spec then pcall(Ping.spectate_tick) end
     if have and next(Puppets) then pcall(Ping.grab_tick) end
+    if have and CHAPTER == 2 then pcall(Game.mv.swing_tick, dt) end
+    pcall(Game.mv.tick)          -- (fix 12-18: also without our pawn - it only reads timers; respawn_at_cp has a PC fallback)
     if Follow and have then local ok, err = pcall(follow_tick); if not ok then log("follow error: %s", tostring(err)); Follow = nil end end
-    if Tp and have then local ok, err = pcall(tp_tick); if not ok then log("teleport error: %s", tostring(err)); Tp = nil end end
+    if (Tp or Game.tpx.up_at) and have then local ok, err = pcall(tp_tick); if not ok then log("teleport error: %s", tostring(err)); pcall(Game.tp_release); Tp = nil end end
+    -- (12-20, live: some engine errors - "FFieldClassVariant ..." - are NOT caught by pcall: they end the whole frame, nothing after them runs
+    -- and the stack grows until the mod is dead. A module that did not come back last frame is seen here, see PoppyAborted)
+    if Game.hcur then local hi = Game.hcur; Game.hcur = nil; if PoppyAborted then pcall(PoppyAborted, hi, game_time) end end
     for i, h in ipairs(Handlers.tick) do
         crumb("module tick " .. i)
         local c1 = os.clock()
-        local ok, err = pcall(h, dt, have)
+        local ok, err = true, nil
+        if not (PoppyPaused and PoppyPaused(i, game_time)) then
+            Game.hcur = i
+            ok, err = pcall(h, dt, have)
+            Game.hcur = nil
+        end
         if not ok then log("module tick error: %s", tostring(err)) end
         local k = "mod" .. i
         Perf.sec[k] = (Perf.sec[k] or 0) + os.clock() - c1
@@ -3532,6 +4499,13 @@ local function hook_tick()
             local cls = valid(pawn) and try(function() return pawn:GetClass():GetFullName() end) or ""
             local path = cls:match("^%S+%s+(/%S+)$")   -- /Game/... or a plugin (Chapter 5: /PoppyCore/...)
             local fn = path and try(StaticFindObject, path .. ":ReceiveTick")
+            if CHAPTER == 5 and not valid(fn) then
+                -- 1.9.5: never the LoopAsync loop below in Chapter 5 (UE4SS's lua_instances map has no lock, see
+                -- there): the player blueprint is known; not loaded yet = try again at the next ClientRestart
+                path = "/PoppyCore/Characters/BP_PoppyCharacter.BP_PoppyCharacter_C"
+                fn = try(StaticFindObject, path .. ":ReceiveTick")
+                if not valid(fn) then error("chapter 5: player blueprint not loaded yet - next try when a level starts") end
+            end
             if valid(fn) then tick_fn = path .. ":ReceiveTick"
             else
                 if not valid(pawn) then error("no player yet") end
@@ -3690,7 +4664,13 @@ local function hook_tick()
             -- the ticking pawn itself: a lookup that can't fail (only valid during this call)
             Game.tick_pawn = ctx and try(function() return ctx:get() end) or nil
             -- a new world (checkpoint reload) -> forget cached objects BEFORE anything touches them
-            local w = SafeUE.world()
+            -- (1.9.6: the world of the ticking pawn's own controller first - right after RestartLevel the controller
+            -- lookup can still return the OLD controller, whose old world then looked unchanged: CH1 crash in
+            -- SetStaticMesh 2026-12-17. Not pawn:GetWorld(): UE4SS returns the world of the pawn's streaming level.)
+            local w = Game.tick_pawn and try(function()
+                local c = Game.tick_pawn.Controller
+                return c and c:IsValid() and c:GetWorld() or nil
+            end) or SafeUE.world()
             local wa = w and try(function() return tostring(w:GetAddress()) end)
             if wa and Game.world_addr and wa ~= Game.world_addr then world_unloading(); Game.loading = false end
             if wa then Game.world_addr = wa end
@@ -3756,14 +4736,30 @@ Game.world_check = function()
     if wa and not Game.world_addr then Game.world_addr = wa end
     return true
 end
+-- 1.9.6: a level load (RestartLevel console command, ReloadFromCheckpoint, PlayerController.RestartLevel) started from
+-- Lua inside an actor tick or a hook loads the map inside that ProcessEvent: engine crash in level streaming (CH1 tests
+-- 2026-12-17, 3 crashes in ~60 restarts made that way; 0 in 24 made from the late point). Such loads go to the late
+-- point when it is running (Chapter 1's crosshair widget; Chapter 3's widget hook once it ticks), else run right away
+-- as before (late() itself does that in Chapters 2/4/5). Returns the call's result when it ran now, true when queued.
+Game.late_load = function(fn, label)
+    if (CHAPTER == 1 or (CHAPTER == 3 and Late.hooked)) and Late.at and os.clock() - Late.at < 0.5 then
+        late(function() local ok, err = pcall(fn); if not ok then log("%s: %s", tostring(label), tostring(err)) end end, label)
+        return true
+    end
+    local ok, r = pcall(fn)
+    if not ok then log("%s: %s", tostring(label), tostring(r)) end
+    return ok and (r == nil or r)
+end
 -- NOTE: RegisterLoadMapPreHook crashes this game on startup with UE4SS 3.0.1, so it is NOT used.
 -- Instead we notice the new world when the new player spawns (nothing ticks during a level load).
 
 RegisterHook("/Script/Engine.PlayerController:ClientRestart", function()
+    do local P2 = _G.PoppyCoop; if P2 and P2.DevKeys then pcall(P2.DevKeys.off) end end      -- (second 12-23: before the player gets his keys)
     -- fresh lookup of the current world (never through a cached object)
     local w = try(function() local wo = SafeUE.world(); return wo and tostring(wo:GetAddress()) end)
     if w and Game.world_addr and w ~= Game.world_addr then world_unloading() end
     if w then Game.world_addr = w end
+    pcall(Game.menu_hook)
     -- optional (config respawn_at_friend=true, launcher switch): after dying, go to a friend once respawned
     if Game.dead then Game.deaths = (Game.deaths or 0) + 1 end
     -- (1.7.9: the launcher's "Limit to 60 fps" is gone - the game's own settings have a frame limit)
@@ -3838,7 +4834,11 @@ RegisterHook("/Script/Engine.PlayerController:ClientRestart", function()
             log("performance mode off: shadows/effects/post processing/foliage restored (%s)", next(saved) and "your own values" or "high")
         end)
     end
-    if Game.dead and (Config.respawn_at_friend == true or Config.respawn_at_friend == "true") then Game.respawn_tp_at = game_time + 4 end
+    -- (Chapter 2: a reload after a death / F6 restart has to reach a spawn checkpoint, see Game.mv.tick)
+    if CHAPTER == 2 and (Game.dead or Follow or Game.mv.tries) then Game.mv.wait = game_time - 3 end   -- (the spawn event can come just before this hook)
+    if Game.dead and (Config.respawn_at_friend == true or Config.respawn_at_friend == "true") then Game.respawn_tp_at = game_time + 4
+    end
+    Game.dead_cp = nil
     -- Chapter 1: "Load Game" pressed in the main menu (coop_world hooks the button) -> start at the team's
     -- furthest checkpoint (a friend's arrives only once the room connection is up, after the load). Only on
     -- that button, never after a death by itself (speedrun rules).
@@ -3876,7 +4876,8 @@ local function restart_net()
     if Net.connected then pcall(function() Net.up:write("QUIT\n"); Net.up:flush() end) end
     net_close()
     for id in pairs(Puppets) do destroy_puppet(id) end
-    Net.players, Net.myid, Net.status = {}, -1, "offline"
+    Net.players, Net.myid, Net.status, Net.lost_from = {}, -1, "offline", nil
+    Net.Back.on, Net.Back.held, Net.Back.s, Net.Back.told, Net.Back.relink = nil, {}, nil, nil, nil
     Net.launched_at, Net.last_try = -100, -100
 end
 
@@ -4021,12 +5022,50 @@ Coop.on("tag", function(from, t)
 end)
 -- (VerCheck.told[name]: warned once per player per session - a shaky connection rejoins often)
 VerCheck.told = {}
+-- 1.9.2: the same check for the GAME itself (one of three testers played another version - half of the puzzles never reached that player,
+-- and nobody knew why). Told apart by size + link time of the game's exe (Chapter 1's 1.1 and 1.2 have the same size).
+VerCheck.NAMES = { ["61959507"] = { 1, "1.1" }, ["64878439"] = { 1, "1.2" }, ["67082612"] = { 1, "1.3" }, ["6276d427"] = { 2, "1.0" }, ["628d676e"] = { 2, "1.1" },
+    ["65b8304b"] = { 3, "30.01.2024" }, ["65e0f427"] = { 3, "29.02.2024" }, ["8ea6d8aa"] = { 4, "" }, ["ee7f5c2a"] = { 5, "" } }
+function VerCheck.game()                                    -- "<bytes>:<link time, hex>:<chapter>", "?" = not readable
+    if VerCheck.mark == nil then
+        VerCheck.mark = "?"
+        for _, n in ipairs({ "Poppy_Playtime", "Playtime_Prototype4", "Playtime_Chapter3", "Playtime_Chapter4", "Playtime_Chapter5", "ch5_pro" }) do
+            local f = io.open(n .. "-Win64-Shipping.exe", "rb")
+            if f then
+                pcall(function()
+                    local size = f:seek("end")
+                    f:seek("set", 0x3c); local off = ("<I4"):unpack(f:read(4))
+                    f:seek("set", off + 8); local at = ("<I4"):unpack(f:read(4))
+                    VerCheck.mark = ("%d:%08x:%d"):format(size, at, CHAPTER)
+                end)
+                f:close(); break
+            end
+        end
+        local k = VerCheck.NAMES[VerCheck.mark:match(":(%x+):") or ""]
+        _G.PoppyCoop.game_ver = k and k[2]
+        log("game version: %s (%s)", VerCheck.mark, k and ("Chapter %d %s"):format(k[1], k[2]) or "not named")
+    end
+    return VerCheck.mark
+end
+function VerCheck.send_game(id) Coop.send_to(id, "gamever", VerCheck.game()) end
+Coop.on("gamever", function(from, v)
+    v = tostring(v or ""):match("^%d+:%x+:%d$")
+    local mine, pl = VerCheck.game(), Net.players[from]
+    if not v or mine == "?" or from >= 900 or v == mine or tonumber(v:sub(-1)) ~= CHAPTER then return end
+    local a, b = VerCheck.NAMES[v:match(":(%x+):") or ""], VerCheck.NAMES[mine:match(":(%x+):") or ""]
+    local who = pl and pl.name or "A player"
+    log("%s plays another version of the game: %s, we have %s", who, v, mine)
+    if not (a and b) or VerCheck.told[who .. "#" .. v] then return end      -- (only versions we know to be different)
+    VerCheck.told[who .. "#" .. v] = true
+    ver_popup(("%s has Chapter %d v%s, you have v%s. Puzzles may not sync, everyone should have the same one."):format(who, CHAPTER, a[2], b[2]))
+end)
 table.insert(Handlers.join, function(id, name)
     Coop.send_to(id, "ver", VERSION)
+    VerCheck.send_game(id)
     VerCheck[id] = { at = game_time, name = name }
 end)
 -- "verq": "tell me your version" - sent when no "ver" came (it can get lost when the connection drops)
-Coop.on("verq", function(from) if from < 900 then Coop.send_to(from, "ver", VERSION) end end)
+Coop.on("verq", function(from) if from < 900 then Coop.send_to(from, "ver", VERSION); VerCheck.send_game(from) end end)
 table.insert(Handlers.leave, function(id) VerCheck[id] = nil end)
 Coop.on("ver", function(from, v)
     v = tostring(v or ""):match("^[%w%.]+") or "?"
@@ -4042,6 +5081,11 @@ Coop.on("ver", function(from, v)
 end)
 table.insert(Handlers.tick, function()
     for id, c in pairs(VerCheck) do
+        -- 1.9.0: the clock starts once the friend is really in the game (their position updates arrive) - a friend
+        -- still loading or in the menu sends nothing at all and was told "older mod version (before 1.4.8)"
+        local pl = type(id) == "number" and Net.players[id]
+        if pl and not c.live and (pl.state_time or -1) > (c.at or 0) then c.live = true; c.at = game_time end
+        if type(id) == "number" and not c.live then c.at = game_time end
         if type(id) == "number" and not c.got and not c.asked and game_time - (c.at or game_time) > 8 and id ~= BUDDY_ID and id ~= PLAY_ID then
             c.asked = true
             Coop.send_to(id, "verq", "")
@@ -4155,17 +5199,21 @@ if CHAPTER == 2 then
     end)
 end
 log("v%s loaded from %s | chapter %d%s | window %d | mode=%s name=%s host=%s:%d", VERSION, MOD_DIR, CHAPTER, EXPERIMENTAL and " (experimental)" or "", SLOT + 1, Config.mode, Config.name, Config.host_ip, Config.port)
+do local t = {}; for a, b in pairs(_G.FIELDS) do t[#t + 1] = a .. " = " .. b end; table.sort(t); log("struct fields: %s", #t == 0 and "all as we write them" or "different in this game: " .. table.concat(t, ", ")) end
 
 -- Expose for sibling modules (doors/puzzles etc. live in separate files)
 _G.PoppyCoop = { KB = KB, TARGET_RGB = TARGET_RGB, net_now = function() net_poll(nil) end, PingList = function() return Ping.list end, assets_changed = Game.assets_changed, crumb = crumb, late = late, Late = Late, Coop = Coop, Net = Net, Game = Game, Config = Config, log = log, valid = valid, try = try, CHAPTER = CHAPTER, load_async = load_async,
                  Handlers = Handlers, MOD_DIR = MOD_DIR, Puppets = Puppets, Perf = Perf, Tint = Tint, G1A = G1A, SafeUE = SafeUE, nm = SafeUE.nm, engine = SafeUE.engine, G1_SHIFT = G1_SHIFT, M1_GRIP = M1_GRIP, G1_TIP = G1_TIP, game_time = function() return game_time end,
-                 EXPERIMENTAL = EXPERIMENTAL, SLOT = SLOT, tp_request = function(w, auto) TpReq, Game.tp_auto = w or true, auto == true end }
+                 EXPERIMENTAL = EXPERIMENTAL, SLOT = SLOT, H2 = H2, tp_request = function(w, auto) TpReq, Game.tp_auto = w or true, auto == true end }
 _G.PoppyCoop.chat_send = Ping.say
+_G.PoppyCoop.VERSION = VERSION
+_G.PoppyCoop.VerCheck = VerCheck                -- (own_script, tests)
+_G.PoppyCoop.hide_figures = Game.hide_figures
 -- experimental chapters: world sync (doors, items, levels...) only when the launcher's "Try world sync" is on
 local EXP_WORLD = Config.exp_world == true or Config.exp_world == "true"
 -- (no new local here: main.lua is at Lua's 200-locals limit) Chapter 5 has its own, state based world sync
 -- Chapter 3 too (coop_ch3.lua: state based like Chapter 5, always on - no "Try world sync" / coop_world needed)
-for _, m in ipairs(CHAPTER == 5 and { "coop_ch5", "coop_extra" } or CHAPTER == 3 and { "coop_ch3", "coop_extra" } or ((EXPERIMENTAL and not EXP_WORLD) and { "coop_extra" } or { "coop_world", "coop_extra" })) do
+for _, m in ipairs(CHAPTER == 5 and { "coop_ch5", "coop_ch5w", "coop_extra" } or CHAPTER == 3 and { "coop_ch3", "coop_extra" } or ((EXPERIMENTAL and not EXP_WORLD) and { "coop_extra" } or { "coop_world", "coop_extra" })) do
     local ok, err = pcall(require, m)
     if not ok and not tostring(err):find("not found") then log("module %s: %s", m, tostring(err)) end
 end

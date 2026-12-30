@@ -21,6 +21,7 @@
 -- object end the whole Lua callback), so every engine call has its exact parameter count (game PDB) and every object
 -- is IsValid-checked. No animation calls (the mod's tick runs inside an actor tick in Chapter 3), no asset loads.
 -- Tunables (P.Fig3.T, dev exec) apply to figures spawned afterwards (hand: also live).
+_G.POUT = _G.POUT or (function() local t = {} return function() for k in pairs(t) do t[k] = nil end return t end end)()   -- out table for engine calls: UE4SS keeps every table it is given (2.9 KB each, for ever) - always the same one
 local P = _G.PoppyCoop
 if not P or P.CHAPTER ~= 3 then return nil end
 local Game, log, valid, try = P.Game, P.log, P.valid, P.try
@@ -234,9 +235,12 @@ local function hand_source()
     return src.L and src or nil
 end
 
+-- 1.9.8 (H1, clip 09): the first dream is played without GrabPack and hands - the friends' figures have none there either
+F.BARE = { MP_DreamOne_Main = true }
 local function spawn_hands(p)
     local f = p.f3
     f.hand_tries = (f.hand_tries or 0) + 1
+    if F.BARE[Game.map] then return end
     local world = UEHelpers.GetWorld()
     local cls = obj(A.ska)
     local src = hand_source()
@@ -275,7 +279,7 @@ local function group(p, world, rname, x, y, z, list, rgb, mesh)
         local m = d[2] == "gun" and mesh.gun or mesh[d[2]]
         local a = spawn_sm(world, m, x + d[6], y + d[7], z + d[8], d[12] and COL[d[12]] or (d[2] ~= "gun" and rgb or nil))
         if a then
-            a:K2_SetActorLocationAndRotation({ X = x + d[6], Y = y + d[7], Z = z + d[8] }, { Pitch = d[9], Yaw = d[10], Roll = d[11] }, false, {}, true)
+            a:K2_SetActorLocationAndRotation({ X = x + d[6], Y = y + d[7], Z = z + d[8] }, ROT(d[9], d[10], d[11]), false, POUT(), true)
             a:SetActorScale3D({ X = d[3], Y = d[4], Z = d[5] })
             a:K2_AttachToActor(root, FName("None"), 1, 1, 1, false)       -- keep world transform
             add(p, d[1], a)
@@ -339,6 +343,9 @@ function F.spawn(st)
         group(p, world, "shinroot" .. side, x, y, z, sized(shin, sdiv), rgb, mesh)
     end
     spawn_hands(p)
+    if F.BARE[Game.map] then
+        for _, n in ipairs({ "plate", "tank", "band", "gunL", "gunR" }) do local a = get(p, n); if a then a:SetActorHiddenInGame(true) end end
+    end
     Figs[p] = true
     log("figure (Chapter 3): %d parts, launcher %s, hands %s", #p.parts, gun and "mesh" or "tube", get(p, "handL") and "yes" or "later")
     return p
@@ -354,7 +361,7 @@ local function rot_xz(Xx, Xy, Xz, Zx, Zy, Zz)
     local yaw = atan(Xy, Xx)
     local Yx, Yy = Zy * Xz - Zz * Xy, Zz * Xx - Zx * Xz            -- Y = Z x X (z part not needed)
     local sx, sy = -sin(yaw), cos(yaw)                            -- Y axis of (pitch, yaw, 0)
-    return { Pitch = pitch, Yaw = deg(yaw), Roll = deg(atan(Zx * sx + Zy * sy, Yx * sx + Yy * sy)) }
+    return ROT(pitch, deg(yaw), deg(atan(Zx * sx + Zy * sy, Yx * sx + Yy * sy)))
 end
 local function norm(x, y, z)
     local l = sqrt(x * x + y * y + z * z)
@@ -475,7 +482,7 @@ function F.update(p, st, c, dt, crouch, dead, swing, bob, amount)
         local pt, yw, rl = r.Pitch or 0, r.Yaw or 0, r.Roll or 0
         if l and math.abs(l[1] - wx) < 0.05 and math.abs(l[2] - wy) < 0.05 and math.abs(l[3] - wz) < 0.05
             and math.abs(l[4] - pt) < 0.05 and math.abs(l[5] - yw) < 0.05 and math.abs(l[6] - rl) < 0.05 then return end
-        a:K2_SetActorLocationAndRotation({ X = wx, Y = wy, Z = wz }, r, false, {}, true)
+        a:K2_SetActorLocationAndRotation({ X = wx, Y = wy, Z = wz }, r, false, POUT(), true)
         if l then l[1], l[2], l[3], l[4], l[5], l[6] = wx, wy, wz, pt, yw, rl
         else PlacedAt[a] = { wx, wy, wz, pt, yw, rl } end
     end
@@ -688,6 +695,11 @@ function F.blue_tick()
             local x, y, z, yw, held
             if type(s) == "string" and s:find(" XB=", 1, true) and s:match("^%S+ %S+ %S+ %S+ %S+ %d+ (%S+)") == Game.map then
                 x, y, z, yw, held = s:match(" XB=(%-?%d+),(%-?%d+),(%-?%d+),(%-?%d+),(%d)")
+                local oid = s:match(" XB=[%-%d,]+,(%S+:%S+)")
+                if x and oid and bat_actor(oid) then            -- (1.9.2: we have this battery ourselves, BT moves it)
+                    if F.xb_own ~= oid then F.xb_own = oid; log("figure: player %s's blue battery is here as well (%s) - no copy", tostring(id), oid) end
+                    x = nil
+                end
             end
             if x then
                 x, y, z, yw = tonumber(x), tonumber(y), tonumber(z), tonumber(yw)
@@ -723,7 +735,7 @@ function F.blue_tick()
                 end
                 if a then
                     seen[id] = true
-                    a:K2_SetActorLocationAndRotation({ X = x, Y = y, Z = z }, { Pitch = 0, Yaw = yw, Roll = 0 }, false, {}, true)
+                    a:K2_SetActorLocationAndRotation({ X = x, Y = y, Z = z }, ROT(0, yw, 0), false, POUT(), true)
                 end
             end
         end
@@ -768,7 +780,7 @@ function F.carry_tick()
                 local fy = best.yaw + ((tonumber(yw) - best.syaw + 540) % 360) - 180
                 local dyaw = ((fy - tonumber(yw) + 540) % 360) - 180
                 a:K2_SetActorLocationAndRotation({ X = x + (bx - x) * k, Y = y + (by - y) * k, Z = z + (bz - z) * k },
-                    { Pitch = tonumber(pt) * (1 - k), Yaw = tonumber(yw) + dyaw * k, Roll = tonumber(rl) * (1 - k) }, false, {}, true)
+                    ROT(tonumber(pt) * (1 - k), tonumber(yw) + dyaw * k, tonumber(rl) * (1 - k)), false, POUT(), true)
             end
         end
     end
@@ -811,8 +823,8 @@ local function scan_hands(pawn)
     HS.tries = HS.tries + 1
     HS.next = P.game_time() + (HS.tries < 4 and 5 or 30)
     local pl = pawn:K2_GetActorLocation()
-    local r = (Game.pc and try(function() return Game.pc:GetControlRotation() end))
-        or try(function() return pawn:K2_GetActorRotation() end)
+    local r = (Game.pc and try(function() return ROTIN(Game.pc:GetControlRotation()) end))
+        or try(function() return ROTIN(pawn:K2_GetActorRotation()) end)
     local yr = rad(r and r.Yaw or 0)
     local list = {}
     for _, a in ipairs(FindAllOf("WiredHand") or {}) do
@@ -1037,6 +1049,22 @@ local function hand_look(c)
     return mn .. ";" .. table.concat(mats, ",")
 end
 F.look_at, F.look_v = -10, ""
+-- 1.9.8 (sleep 12-19: "can u make player model invis here for that cutscene"): no figures in Dream Two (a scene, both
+-- players sit on the same spot) and while a scene's own camera is on (view target = neither our pawn nor a turret)
+F.ns = { t = 0, v = false, MAPS = { MP_DreamTwo_Main = true } }
+function F.no_show()
+    local S, t = F.ns, P.game_time()
+    if S.MAPS[Game.map] then return true end
+    if t < S.t and t > S.t - 1 then return S.v end
+    S.t = t + 0.2
+    S.v = not Game.dead and try(function()
+        local pc = Game.pc
+        local vt, own = pc:GetViewTarget(), pc.Pawn
+        if not (vt:IsValid() and own:IsValid()) then return false end
+        return vt:GetAddress() ~= own:GetAddress() and vt:GetClass():GetFName():ToString():find("Camera", 1, true) ~= nil
+    end) == true
+    return S.v
+end
 function F.look_token()
     local t = P.game_time()
     if t - F.look_at >= 0.5 then
@@ -1045,6 +1073,8 @@ function F.look_token()
         local v = ""
         if valid(pawn) and not Game.dead then
             local ok, l, r = pcall(function() return hand_look(pawn.SK_LeftHand), hand_look(pawn.SK_RightHand) end)
+            -- 1.9.8 (sleep 12-19): after the CatNap fight the green hand is gone for good, the arm stays empty
+            if ok and r:find("Green", 1, true) and P.CH3 and P.CH3.DoorCls and P.CH3.DoorCls.has_tag("Playtime.Items.GreenHandDestroyed") then r = "-" end
             if ok then v = " HK=" .. l .. "|" .. r end
         end
         -- another hand MESH on the gun (not just other materials): the flying-hand list (one WiredHand per gun)

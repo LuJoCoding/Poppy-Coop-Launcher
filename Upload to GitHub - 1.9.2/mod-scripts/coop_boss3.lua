@@ -22,6 +22,7 @@
 --
 -- Config: boss3 (default on). Kept actors are found again by path every time (an area can stream out and free
 -- them). UE4SS in Chapter 3: pcall doesn't catch every engine error - only UFunctions with known parameters.
+_G.POUT = _G.POUT or (function() local t = {} return function() for k in pairs(t) do t[k] = nil end return t end end)()   -- out table for engine calls: UE4SS keeps every table it is given (2.9 KB each, for ever) - always the same one
 local P = _G.PoppyCoop
 if not P then return nil end
 if P.Boss3 and P.Boss3.unhook then P.Boss3.unhook() end   -- (dev reload: dofile again replaces the old handlers)
@@ -140,7 +141,7 @@ local function td_turn(piv, r, to, dt, rate)
     local d = adiff(to, r.Yaw)
     if math.abs(d) < 0.05 then return end
     local step = rate and clamp(d, -rate * dt, rate * dt) or d * math.min(1, dt * 12)
-    piv:K2_SetWorldRotation({ Pitch = r.Pitch, Yaw = r.Yaw + step, Roll = r.Roll }, false, {}, true)
+    piv:K2_SetWorldRotation(ROT(r.Pitch, r.Yaw + step, r.Roll), false, POUT(), true)
 end
 function TD.tick(dt)
     dt = dt or 0.03
@@ -151,7 +152,7 @@ function TD.tick(dt)
     if not a then TD.token = ""; return end
     local piv = a.RotatePivot
     if not valid(piv) then log1("td piv", "teddy: no RotatePivot"); return end
-    local sl, r = a:K2_GetActorLocation(), piv:K2_GetComponentRotation()
+    local sl, r = a:K2_GetActorLocation(), ROTIN(piv:K2_GetComponentRotation())
     local me = my_pos()
     -- in its sight = inside its BeginSight sphere (r 1000; EndSight r 1100 lets go)
     local myd = me and d3(me, sl) or 1e9
@@ -212,7 +213,7 @@ local function md_sees(a)
     local pc = Game.pc
     local cm = valid(pc) and try(function() return pc.PlayerCameraManager end)
     if not valid(cm) then return false end
-    local cl, cr = cm:GetCameraLocation(), cm:GetCameraRotation()
+    local cl, cr = cm:GetCameraLocation(), ROTIN(cm:GetCameraRotation())
     local al = a:K2_GetActorLocation()
     local dx, dy, dz = al.X - cl.X, al.Y - cl.Y, al.Z + 40 - cl.Z
     local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
@@ -271,7 +272,7 @@ local function md_release(a)
         -- (round 9: we only showed the friend's hunt - our game never started its own: she goes back to the spot
         -- where our game keeps her, so our level script finds her where it expects her)
         if MD.home and not (MD.fin or MD.chase or MD.hunt) then
-            a:K2_SetActorLocationAndRotation(MD.home.l, { Pitch = 0, Yaw = MD.home.yaw, Roll = 0 }, false, {}, true)
+            a:K2_SetActorLocationAndRotation(MD.home.l, ROT(0, MD.home.yaw, 0), false, POUT(), true)
         end
     end
     MD.home = nil
@@ -313,7 +314,7 @@ function MD.tick(dt)
     end
     if t >= MD.next_see then MD.next_see = t + 0.1; MD.sees = md_sees(a) end
     local owner = pick(MD, cands, 300)
-    local r = a:K2_GetActorRotation()
+    local r = ROTIN(a:K2_GetActorRotation())
     local fin = (MD.fin and 1 or 0)
     if owner == "me" then
         local src = MD.last_src
@@ -349,7 +350,7 @@ function MD.tick(dt)
     end
     local nl = { X = al.X + (to.X - al.X) * k, Y = al.Y + (to.Y - al.Y) * k, Z = al.Z + (to.Z - al.Z) * k }
     local ny = r.Yaw + adiff(src.yaw, r.Yaw) * k
-    a:K2_SetActorLocationAndRotation(nl, { Pitch = 0, Yaw = ny, Roll = 0 }, false, {}, true)
+    a:K2_SetActorLocationAndRotation(nl, ROT(0, ny, 0), false, POUT(), true)
 end
 function MD.reset() MD.owner, MD.ai_off, MD.frozen, MD.token, MD.chase, MD.idle_until, MD.fin, MD.hunt, MD.djs0, MD.last_src, MD.ai_t, MD.dead_t, MD.reload_sent, MD.home, MD.jump_t = nil, false, false, "", false, nil, false, false, nil, nil, nil, nil, nil, nil, nil end
 
@@ -671,8 +672,8 @@ local function cn_src()
         local m = valid(c) and is_nappy(path, c) and try(function() return c:GetComponentByClass(skc) end)
         local mesh = valid(m) and pathof(try(function() return m:GetSkeletalMeshAsset() end))
         if mesh then
-            local l, r = c:K2_GetActorLocation(), c:K2_GetActorRotation()
-            local ml, mr = m:K2_GetComponentLocation(), m:K2_GetComponentRotation()
+            local l, r = c:K2_GetActorLocation(), ROTIN(c:K2_GetActorRotation())
+            local ml, mr = m:K2_GetComponentLocation(), ROTIN(m:K2_GetComponentRotation())
             local yr = math.rad(-r.Yaw)
             local dx, dy = ml.X - l.X, ml.Y - l.Y
             local src = { mesh = mesh, mats = {}, ox = dx * math.cos(yr) - dy * math.sin(yr),
@@ -778,7 +779,7 @@ function CN.cat_at(i)
     if CN.auth ~= nil and CN.auth == (P.Net.myid or -1) then
         local m = cn_list()[i]
         if not m then return nil end
-        return v3(m.a:K2_GetActorLocation()), m.a:K2_GetActorRotation().Yaw, shown(m.a)
+        return v3(m.a:K2_GetActorLocation()), ROTIN(m.a:K2_GetActorRotation()).Yaw, shown(m.a)
     end
     local v = CN.vis[i]
     if not (v and v.at) then return nil end
@@ -793,7 +794,7 @@ local function fl_spawn(at)
         local p = table.remove(FL.pool)
         local a = try(StaticFindObject, p)
         if valid(a) then
-            a:K2_SetActorLocation(at, false, {}, true)
+            a:K2_SetActorLocation(at, false, POUT(), true)
             a.PointLight:SetIntensity(5)
             a:SetActorHiddenInGame(false)
             return p
@@ -838,7 +839,7 @@ local function fl_clones()
                 q.tried = true
                 q.path = at and fl_spawn(at)
             elseif valid(a) then
-                if at and not (q.stop and q.still) then a:K2_SetActorLocation(at, false, {}, true); q.still = q.stop ~= nil end
+                if at and not (q.stop and q.still) then a:K2_SetActorLocation(at, false, POUT(), true); q.still = q.stop ~= nil end
             end
         end
     end
@@ -921,7 +922,7 @@ local function cn_hit_fx(i, at, sound)
     if not valid(c) then return end
     local m = sound and try(function() return c.MetaSoundsComponent end)
     if valid(m) then
-        m:K2_SetWorldLocation(at, false, {}, true)
+        m:K2_SetWorldLocation(at, false, POUT(), true)
         m:SetVolumeMultiplier(1)
         m:Play(0)
         m:SetTriggerParameter(FName("OnHitByFlare"))
@@ -931,7 +932,7 @@ local function cn_hit_fx(i, at, sound)
     local smoke = CN.src and CN.src.smoke and try(StaticFindObject, CN.src.smoke)
     local lib = valid(smoke) and StaticFindObject("/Script/Niagara.Default__NiagaraFunctionLibrary")
     if valid(lib) and valid(Game.pawn) then
-        lib:SpawnSystemAtLocation(Game.pawn, smoke, at, { Pitch = 0, Yaw = 0, Roll = 0 }, { X = 1, Y = 1, Z = 1 }, true, true, 0, true)
+        lib:SpawnSystemAtLocation(Game.pawn, smoke, at, ROT(0, 0, 0), { X = 1, Y = 1, Z = 1 }, true, true, 0, true)
     end
 end
 -- our flare flew from p0 to p1: the first visible puppet whose cylinder it crossed
@@ -1025,7 +1026,7 @@ local function cn_vis(af, dt)
             if valid(a) then
                 if not w[3] then
                     local at, yaw = cn_vis_pose(src, { X = v.at.X, Y = v.at.Y, Z = v.at.Z, yaw = v.yaw })
-                    a:K2_SetActorLocationAndRotation(at, { Pitch = 0, Yaw = yaw, Roll = 0 }, false, {}, true)
+                    a:K2_SetActorLocationAndRotation(at, ROT(0, yaw, 0), false, POUT(), true)
                 end
                 if v[w[2]] ~= w[3] then v[w[2]] = w[3]; a:SetActorHiddenInGame(w[3]) end
             end
@@ -1035,7 +1036,7 @@ local function cn_vis(af, dt)
         local own = CN.muted and mine[i]
         local f = own and try(function() return own.a.FootstepMetaSoundsComponent end)
         if valid(f) then
-            if not hide then f:K2_SetWorldLocation(v.at, false, {}, true) end
+            if not hide then f:K2_SetWorldLocation(v.at, false, POUT(), true) end
             if v.vol ~= not hide then v.vol = not hide; f:SetVolumeMultiplier(hide and 0 or 1) end
         end
     end
@@ -1282,7 +1283,7 @@ local function nb_place(i, rec)
         if valid(try(function() return b:GetAttachParentActor() end)) then b:K2_DetachFromActor(1, 1, 1) end
         local c = nb_prim(b)
         if c then c:SetSimulatePhysics(false) end
-        b:K2_SetActorLocationAndRotation({ X = rec.X, Y = rec.Y, Z = rec.Z }, { Pitch = rec.p, Yaw = rec.w, Roll = rec.r }, false, {}, true)
+        b:K2_SetActorLocationAndRotation({ X = rec.X, Y = rec.Y, Z = rec.Z }, ROT(rec.p, rec.w, rec.r), false, POUT(), true)
     end, "boss3 nb place")
 end
 -- lies where the friend left it: physics on again, otherwise nobody here can pick it up; the game's "in a hand" byte off
@@ -1468,7 +1469,7 @@ function CN.nb_tick(fl, enc)
                 end
                 if st ~= rec.st and st ~= "m" then log("boss3 catnap: our battery %d -> %s", i, st == "h" and "hand" or st == "f" and "lies" or st) end
                 rec.st = st
-                local rt = try(function() return b:K2_GetActorRotation() end)
+                local rt = try(function() return ROTIN(b:K2_GetActorRotation()) end)
                 rec.X, rec.Y, rec.Z = l.X, l.Y, l.Z
                 if rt then rec.p, rec.w, rec.r = rt.Pitch, rt.Yaw, rt.Roll end
             -- 4) a friend's (or nobody's): ours follows
@@ -1907,7 +1908,7 @@ function CN.play_ending(from)
         local c = B.find("BP_NappyBase_Cutscene_C")
         if not c then return end
         c:SetActorHiddenInGame(false)
-        c:K2_SetActorLocation({ X = -10327, Y = 6249, Z = 4424 }, false, {}, true)
+        c:K2_SetActorLocation({ X = -10327, Y = 6249, Z = 4424 }, false, POUT(), true)
         c.Mesh:SetVisibility(true, false)
     end)
     ls["Nappy Cat Death Win"](ls)
@@ -2000,6 +2001,12 @@ function CN.share(dt)
             if f.run and f.claim and f.id < myid then auth = f.id; log("boss3 catnap: both fights claimed the lead - player %s keeps it", tostring(f.id)) end
         end
     end
+    -- (modreview2 12-23: the one we follow gave the lead to another fight: a third player stayed with him and saw no CatNap at all)
+    if auth and auth ~= myid and not run[auth].claim then
+        local lead
+        for id, f in pairs(run) do if id ~= myid and f.claim and (not lead or id < lead) then lead = id end end
+        auth = lead or auth
+    end
     if not auth then for id in pairs(run) do if auth == nil or id < auth then auth = id end end end
     if auth ~= CN.auth then
         log("boss3 catnap: shared fight = %s", auth == myid and "ours" or auth and ("player " .. tostring(auth)) or "none")
@@ -2067,7 +2074,7 @@ function CN.share(dt)
                     if not valid(c) or not CN.shown(c) then return end           -- (hit already)
                     local tc = B.FL.any()
                     local tip = tc and try(function() return tc.Tip end)
-                    if valid(tip) then c:OnOverlapBegin(c.BoxCollision, tc, tip, 0, false, {}) else c:OnFlareHit(c.bIsRealCat == true) end
+                    if valid(tip) then c:OnOverlapBegin(c.BoxCollision, tc, tip, 0, false, POUT()) else c:OnFlareHit(c.bIsRealCat == true) end
                 end
                 local L = P.Late
                 if P.late and L and L.hooked and L.at and os.clock() - L.at < 0.5 then P.late(hit, "boss3 catnap flare hit") else hit() end
@@ -2077,7 +2084,7 @@ function CN.share(dt)
         end
         local parts = { head }
         for _, m in ipairs(mine) do
-            local l, r = m.a:K2_GetActorLocation(), m.a:K2_GetActorRotation()
+            local l, r = m.a:K2_GetActorLocation(), ROTIN(m.a:K2_GetActorRotation())
             parts[#parts + 1] = ("%.0f,%.0f,%.0f,%.0f,%d,%d,%d"):format(l.X, l.Y, l.Z, r.Yaw, num(m.a.CurrentCatState) or 0,
                 CN.shown(m.a) and 0 or 1, m.a.bIsRealCat == true and 1 or 0)
         end
@@ -2148,7 +2155,9 @@ local function stuck_death(st, running, what)
     local pc = valid(Game.pawn) and try(function() return Game.pawn:GetController() end)
     if not valid(pc) then log("boss3 %s: dead for %d s - no player controller to restart", what, DEATH_WAIT); return end
     log("boss3 %s: dead for %d s and no death screen - restarting the level", what, DEATH_WAIT)
-    pc:RestartLevel()
+    -- (1.9.6: at the late point when it runs - a level load from inside a tick can crash, see main.lua Game.late_load)
+    if Game.late_load then Game.late_load(function() if valid(pc) then pc:RestartLevel() end end, "boss3 restart")
+    else pc:RestartLevel() end
 end
 B.stuck_death = stuck_death
 -- (1.9.1, C7: a friend died in the fight with no CatNap on the other's screen) who killed us: twice a second while a
@@ -2213,7 +2222,86 @@ local function cn_test_green()
         log("boss3 test: green hand given to %s", short(pp))
     end, "boss3 test green")
 end
-function CN.tick(dt) CN.death_watch(); CN.observe(); CN.share(dt); if B.test_green then cn_test_green() end end
+-- 1.9.2 (Noku 12-14: the flap on the ceiling was only ever open or shut, nothing in between): the door is the hatch's
+-- Pivot, relative roll 0 = shut, -60 = open. LIVE 12-14: StartHatchAttack() plays the opening (2.4 s) in every game, a
+-- pull plays the closing timeline (2.4 s, let go = it runs back), but only where the hand is; EndHatchAttack() snaps
+-- -60 -> 0 in one frame. Now:
+--   * " HP=<roll * 10>,<pulling 0/1>" in the state line while OUR hand moves the flap (from the closing timeline's own
+--     alpha - never a mirrored angle, else two games would hold each other's flap); the friends' flap follows, eased;
+--   * not only the look (user 12-14: "half shut and open again, for ever" must keep CatNap out for both): the game's rule,
+--     LIVE: the jumpscare timer (7.5 s) starts when the flap is fully open, runs out without a jumpscare while the flap is
+--     being pulled, and every let-go starts it again in full. The attack's game (the authority) does the same for a
+--     FRIEND's pull: StartJumpScareTimer() (0 params) shortly before it would run out while he pulls, and when he lets go;
+--   * a flap that snapped shut is shown closing from where it was (look only, the attack itself is over at once).
+CN.HA = { tok = "", ALPHA = "Hatch_Closing_Animation_Alpha_FFCA70474F29C48F180DA0AD4FADF390", OPEN = -60, SPEED = 40 }
+function CN.hatch_anim(dt)
+    local H = CN.HA
+    H.tok = ""
+    local h = cn_hatch_actor()
+    local pv = h and h.Pivot
+    if not valid(pv) then H.ang, H.shut, H.mir = nil, nil, nil; return end
+    local t = os.clock()
+    local cur = pv.RelativeRotation.Roll
+    local atk, can = h.bIsHatchAttacking == true, h.bCanBePulled == true
+    local set
+    -- shut by a script (ours or the game's own): close it visibly
+    if H.atk and not atk and H.ang and H.ang < -2 then H.shut, H.shut_t, H.mir = H.ang, t, nil end
+    H.atk = atk
+    if atk then H.shut = nil end
+    if H.shut then
+        H.shut = math.min(0, H.shut + dt * H.SPEED)
+        set = H.shut
+        -- (ended while it was still opening: that timeline runs on for up to 2.4 s and would leave the flap open)
+        if H.shut == 0 and t - H.shut_t > 3 then H.shut = nil end
+    end
+    if atk and can and has_prop(h, H.ALPHA) then
+        local raw = H.OPEN * (1 - math.max(0, math.min(1, num(h[H.ALPHA]) or 0)))
+        -- (bIsPulling = our own hand: the mirroring never writes it)
+        local mine = h.bIsPulling == true
+        if mine or raw > H.OPEN + 0.5 then H.tok = (" HP=%d,%d"):format(math.floor(raw * 10 + 0.5), mine and 1 or 0) end
+        local want, fpull = nil, false
+        for _, fr in ipairs(B.friends()) do
+            local v, p = fr.s:match(" HP=(%-?%d+),?(%d?)")
+            v = not fr.dead and tonumber(v)
+            if v and p == "1" then fpull = true end
+            if v then v = math.max(H.OPEN, math.min(0, v / 10)); if not want or v > want then want = v end end
+        end
+        if not CN.hopen then                                    -- (a follower's own timer is pushed out: cn_hatch_follow)
+            if fpull then
+                local K = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
+                local rem = num(K:K2_GetTimerRemainingTime(h, "JumpscareTimerFinished")) or -1
+                if rem < 0.5 then h:StartJumpScareTimer() end
+            elseif H.fpull then
+                h:StartJumpScareTimer()
+                log("boss3 catnap: the friend let go of the hatch - CatNap's timer starts again")
+            end
+        end
+        H.fpull = fpull
+        if want then
+            if not H.mir then log("boss3 catnap: the friend pulls the hatch - our flap follows") end
+            H.want, H.want_t = want, t
+        elseif H.mir and H.want > -12 and t - H.want_t < 1 then want = H.want       -- (nearly shut: his "shut" arrives in a moment)
+        end
+        if want or H.mir then
+            local from = H.mir or raw
+            H.mir = from + ((want or raw) - from) * math.min(1, dt * 14)
+            if H.mir <= raw or (not want and H.mir - raw < 0.3) then
+                set = raw
+                if not want then H.mir = nil end
+            else set = H.mir end
+        end
+    elseif not atk then H.mir, H.fpull = nil, nil end
+    if set and math.abs(set - cur) > 0.02 then
+        pv:K2_SetRelativeRotation(ROT(0, 0, set), false, POUT(), false)
+        cur = set
+    end
+    H.ang = cur
+end
+function CN.tick(dt)
+    CN.death_watch(); CN.observe(); CN.share(dt)
+    if cn_on() then CN.hatch_anim(dt) else CN.HA.tok = "" end
+    if B.test_green then cn_test_green() end
+end
 function CN.reset()
     CN.death_log("the level went away during the fight")
     CN.cats, CN.seen, CN.par, CN.next, CN.scan, CN.puppet, CN.hits, CN.sent, CN.token = {}, {}, nil, 0, 0, {}, {}, {}, ""
@@ -2226,6 +2314,7 @@ function CN.reset()
     CN.NB, CN.NBS, CN.nb_tok, CN.nb_old, CN.nb_t, CN.nb_rl, CN.nb_t0, CN.nb_w = {}, {}, " NB=1", false, 0, nil, nil, nil   -- (1.9.1 batteries)
     CN.clk_t, CN.pct, CN.dil = nil, nil, nil   -- (1.9.1 console clock)
     CN.hopen, CN.hwas, CN.hsent, CN.hjs0, CN.hpull, CN.hend_t = nil, nil, nil, nil, nil, nil                 -- (round 10 hatch)
+    CN.HA.tok, CN.HA.ang, CN.HA.atk, CN.HA.shut, CN.HA.mir, CN.HA.fpull = "", nil, nil, nil, nil, nil                             -- (1.9.2)
     CN.ending, CN.tag0, CN.alive_t = nil, nil, nil   -- (1.9.1; B.fwin stays: a friend's win outlives our respawn)
     CN.enc_seen, CN.enc_off, CN.win_sent, CN.fwin, CN.grace_t, CN.grace_n, CN.gg_pawn = nil, nil, nil, nil, nil, nil, nil   -- (round 11)
     CN.pool, CN.froz, CN.froz_t, CN.gdark, CN.grep_t, CN.grep_n, CN.gn, CN.gn_t = {}, {}, nil, nil, nil, nil, nil, nil   -- (1.9.0; the level's puppets die with it)
@@ -2242,6 +2331,9 @@ local function tick(dt, have)
     if Game.map == M_HSH then
         local ok, err = pcall(TD.tick, dt)
         if not ok then log1("td " .. tostring(err), "teddy: %s", tostring(err)) end
+    elseif Game.map == "MP_Dome_Main" then
+        B.dome_st = B.dome_st or {}
+        B.stuck_death(B.dome_st, true, "dome")             -- (1.9.8: a Dome kill volume left you dead for good)
     elseif Game.map == M_SCH then
         B.stuck_death(MD, true, "school")
         local ok, err = pcall(MD.tick, dt)
@@ -2265,7 +2357,7 @@ local function state_tokens()
     -- ~20 s later and only then took over (playtest 2026-12-13: died 17:41:20, taken over 17:41:46)
     if Game.map == M_FIN and B.CN then 
         local tok = not Game.dead and B.CN.token or ""
-        return tok ~= "" and tok .. B.CN.nb_tok or ""      -- (1.9.1: + the battery table)
+        return tok ~= "" and tok .. B.CN.nb_tok .. B.CN.HA.tok or ""      -- (1.9.1: + the battery table)
     end
     return ""
 end

@@ -203,7 +203,7 @@ static std::wstring log_report_text(const Chapter& c, const LogEntry& e) {
     std::string lines;
     for (auto& l : e.tail) lines += l + "\n";
     std::string head = "PoppyCoop log - Chapter " + std::to_string(c.num) + ", mod v" + utf8(e.version.empty() ? std::wstring(L"?") : e.version) +
-                       ", launcher v" + utf8(MOD_VERSION) + ", " + utf8(ft_local_string(e.end, L"")) + (e.errors ? ", " + std::to_string(e.errors) + " errors" : "") + "\n";
+                       ", launcher v" + utf8(LAUNCHER_VERSION) + ", " + utf8(ft_local_string(e.end, L"")) + (e.errors ? ", " + std::to_string(e.errors) + " errors" : "") + "\n";
     const size_t MAX = 1850;
     if (head.size() + body.size() > MAX) body = body.substr(0, MAX - head.size());
     size_t room = MAX - head.size() - body.size();
